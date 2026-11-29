@@ -21,6 +21,26 @@
 
 ---
 
+## 실차 오프라인 시뮬레이션 결과
+
+기아 니로 EV 실차에서 54.4초간 수집한 주차 세션(`1280x720` 후방 영상 101프레임 + `hscan_mux` 오도메트리)으로 오프라인 BEV 스티칭과 카메라 파라미터 캘리브레이션을 검증한 결과입니다.
+
+### 1. 분할화면 가상 어라운드뷰 (`Smooth Sigmoid`, 54.4초 실차 주차)
+![실차 분할화면 가상 어라운드뷰 시뮬레이션](docs/images/03_vav_split_keyframes.jpg)
+
+### 2. 전체 월드 BEV 모자이크 및 HSCAN 폐루프 궤적
+- 누적 주행 거리 `16.19 m`, 종점 위치 오차 `0.28 m`, 헤딩 오차 `0.03°`
+
+![전체 월드 BEV 모자이크](docs/images/02_world_mosaic_smooth.jpg)
+
+### 3. 블렌딩 방식 3종 선명도 비교 (`EMA` vs `Hard Sharp` vs `Smooth Sigmoid`)
+![블렌딩 3종 비교](docs/images/04_blending_3way_comparison.jpg)
+
+### 4. 카메라 캘리브레이션, PGS 가이드라인/범퍼 마스크 및 단일 프레임 역투영
+![캘리브레이션 및 마스크 검증](docs/images/01_calibration_check.jpg)
+
+---
+
 ## 모듈 설정 (`vav-probe/settings.json`)
 
 | 키 | 기본값 | 설명 |
