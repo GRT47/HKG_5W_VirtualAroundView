@@ -1,0 +1,202 @@
+package dev.hkgvav.probe;
+
+/**
+ * Thread-safe real-time Ackermann dead-reckoning tracker with physical EV trough-reversal
+ * direction logic and 64-entry interpolation ring buffer. Pure Java (host-testable).
+ */
+public final class OdometryTracker {
+    private static final int RING_CAP = 64;
+
+    public static final class Pose {
+        public long tMs;
+        public double x;
+        public double y;
+        public double psi;
+        public double sasDeg;
+        public int gear = -1;
+        public double speedKph;
+        public double cumDistM;
+
+        public void setFrom(Pose other) {
+            this.tMs = other.tMs;
+            this.x = other.x;
+            this.y = other.y;
+            this.psi = other.psi;
+            this.sasDeg = other.sasDeg;
+            this.gear = other.gear;
+            this.speedKph = other.speedKph;
+            this.cumDistM = other.cumDistM;
+        }
+    }
+
+    private final Pose[] ring = new Pose[RING_CAP];
+    private int count;
+    private int writeIdx;
+
+    private boolean initialized;
+    private int curSign = -1;
+    private boolean hasPrevWhl;
+    private double prevVKph;
+    private long prevWhlMs;
+
+    private int latestGear = -1;
+    private double latestSasDeg;
+
+    private double x;
+    private double y;
+    private double psi;
+    private double cumDistM;
+
+    public OdometryTracker() {
+        for (int i = 0; i < RING_CAP; i++) {
+            ring[i] = new Pose();
+        }
+    }
+
+    public synchronized void reset() {
+        count = 0;
+        writeIdx = 0;
+        initialized = false;
+        curSign = -1;
+        hasPrevWhl = false;
+        prevVKph = 0.0;
+        prevWhlMs = 0L;
+        latestGear = -1;
+        latestSasDeg = 0.0;
+        x = 0.0;
+        y = 0.0;
+        psi = 0.0;
+        cumDistM = 0.0;
+    }
+
+    public synchronized void onTelemetry(int fn, CanSignals.Snapshot snap, long tMs) {
+        if (snap == null) return;
+        if (snap.gear >= 0) {
+            latestGear = snap.gear;
+        }
+        if (!Double.isNaN(snap.sasDeg)) {
+            latestSasDeg = snap.sasDeg;
+        }
+
+        if (fn != CanSignals.FN_WHL_SPD11) {
+            return;
+        }
+        if (Double.isNaN(snap.whlRl) || Double.isNaN(snap.whlRr)) {
+            return;
+        }
+
+        double vKph = 0.5 * (snap.whlRl + snap.whlRr);
+        int des = (latestGear == 5) ? 1 : ((latestGear == 7) ? -1 : 0);
+
+        if (!initialized) {
+            curSign = (latestGear == 5) ? 1 : -1;
+            initialized = true;
+        }
+
+        int stepSign;
+        if (des == 0) {
+            stepSign = (vKph > 0.10) ? curSign : 0;
+        } else if (des == curSign) {
+            stepSign = curSign;
+        } else {
+            // Shifting D<->R while rolling: wait until speed drops to trough before flipping sign
+            if (vKph <= 0.15 || (hasPrevWhl && vKph > prevVKph + 0.02 && prevVKph <= 0.40)) {
+                curSign = des;
+            }
+            stepSign = curSign;
+        }
+
+        if (hasPrevWhl) {
+            double dtSec = (tMs - prevWhlMs) / 1000.0;
+            if (dtSec > 0.0 && dtSec < 0.5) {
+                double vMps = stepSign * vKph / 3.6;
+                double delta = Math.toRadians(latestSasDeg / VavCalibration.STEER_RATIO);
+                double omega = (vMps / VavCalibration.WHEELBASE_M) * Math.tan(delta);
+                double psiMid = psi + 0.5 * omega * dtSec;
+                x += vMps * Math.cos(psiMid) * dtSec;
+                y += vMps * Math.sin(psiMid) * dtSec;
+                psi += omega * dtSec;
+                cumDistM += Math.abs(vMps) * dtSec;
+            }
+        }
+
+        prevVKph = vKph;
+        prevWhlMs = tMs;
+        hasPrevWhl = true;
+
+        Pose slot = ring[writeIdx];
+        slot.tMs = tMs;
+        slot.x = x;
+        slot.y = y;
+        slot.psi = psi;
+        slot.sasDeg = latestSasDeg;
+        slot.gear = latestGear;
+        slot.speedKph = vKph;
+        slot.cumDistM = cumDistM;
+        writeIdx = (writeIdx + 1) % RING_CAP;
+        if (count < RING_CAP) {
+            count++;
+        }
+    }
+
+    public synchronized boolean poseAt(long targetMs, Pose out) {
+        if (out == null) return false;
+        if (count == 0) {
+            out.tMs = targetMs;
+            out.x = 0.0;
+            out.y = 0.0;
+            out.psi = 0.0;
+            out.sasDeg = latestSasDeg;
+            out.gear = latestGear;
+            out.speedKph = 0.0;
+            out.cumDistM = 0.0;
+            return false;
+        }
+
+        int oldestIdx = (writeIdx - count + RING_CAP) % RING_CAP;
+        Pose oldest = ring[oldestIdx];
+        if (targetMs <= oldest.tMs || count == 1) {
+            out.setFrom(oldest);
+            return true;
+        }
+
+        int newestIdx = (writeIdx - 1 + RING_CAP) % RING_CAP;
+        Pose newest = ring[newestIdx];
+        if (targetMs >= newest.tMs) {
+            out.setFrom(newest);
+            return true;
+        }
+
+        Pose prev = oldest;
+        for (int i = 1; i < count; i++) {
+            Pose cur = ring[(oldestIdx + i) % RING_CAP];
+            if (targetMs <= cur.tMs) {
+                long span = cur.tMs - prev.tMs;
+                double u = span > 0 ? ((double) (targetMs - prev.tMs) / (double) span) : 1.0;
+                if (u < 0.0) u = 0.0;
+                if (u > 1.0) u = 1.0;
+                out.tMs = targetMs;
+                out.x = prev.x + (cur.x - prev.x) * u;
+                out.y = prev.y + (cur.y - prev.y) * u;
+                out.psi = prev.psi + (cur.psi - prev.psi) * u;
+                out.sasDeg = prev.sasDeg + (cur.sasDeg - prev.sasDeg) * u;
+                out.speedKph = prev.speedKph + (cur.speedKph - prev.speedKph) * u;
+                out.cumDistM = prev.cumDistM + (cur.cumDistM - prev.cumDistM) * u;
+                out.gear = (u >= 0.5) ? cur.gear : prev.gear;
+                return true;
+            }
+            prev = cur;
+        }
+        out.setFrom(newest);
+        return true;
+    }
+
+    public synchronized void latest(Pose out) {
+        if (out == null) return;
+        if (count == 0) {
+            poseAt(0L, out);
+            return;
+        }
+        out.setFrom(ring[(writeIdx - 1 + RING_CAP) % RING_CAP]);
+    }
+}

@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "settings": [
+    {
+      "key": "capture_mode",
+      "type": "choice",
+      "default": "vav_live_gl",
+      "title": "Operating mode",
+      "options": [
+        { "value": "vav_live_gl", "title": "Virtual Around View — Real-Time GPU Split-Screen (Recommended)" },
+        { "value": "camera_api_replace", "title": "Diagnostic Recorder: Standard Camera(0) + Frame Dump" },
+        { "value": "rearcam_id1_gl", "title": "Diagnostic Recorder: RearCamera(1) GL FBO" },
+        { "value": "telemetry_only", "title": "Telemetry & Diagnostics Only (Stock Direct Display)" }
+      ]
+    },
+    {
+      "key": "layout_mode",
+      "type": "choice",
+      "default": "split_1140_640",
+      "title": "Split-screen display layout",
+      "options": [
+        { "value": "split_1140_640", "title": "1140x720 Live + 640x720 Top-View (Keep left buttons)" },
+        { "value": "fullscreen_split", "title": "1280x720 Live + 640x720 Top-View (Full 1920x720)" }
+      ]
+    },
+    {
+      "key": "overlay_layer",
+      "type": "choice",
+      "default": "rear_camera",
+      "title": "Overlay window layer",
+      "options": [
+        { "value": "rear_camera", "title": "Standard Rear Camera + Split-Screen Guard (Recommended)" },
+        { "value": "above_split", "title": "Force Above Split-Screen Layer (2045/2046 fallback 2035)" }
+      ]
+    },
+    {
+      "key": "preview_size",
+      "type": "choice",
+      "default": "720x480",
+      "title": "Camera resolution",
+      "options": [
+        { "value": "720x480", "title": "720x480 (Native NTSC, Recommended)" },
+        { "value": "640x480", "title": "640x480 (VGA)" },
+        { "value": "1280x720", "title": "1280x720 (HD)" },
+        { "value": "default", "title": "Camera Default" }
+      ]
+    },
+    {
+      "key": "camera_latency_ms",
+      "type": "choice",
+      "default": "120",
+      "title": "Camera-to-CAN latency compensation",
+      "options": [
+        { "value": "0", "title": "0 ms" },
+        { "value": "60", "title": "60 ms" },
+        { "value": "120", "title": "120 ms (Default)" },
+        { "value": "200", "title": "200 ms" },
+        { "value": "350", "title": "350 ms" }
+      ]
+    },
+    {
+      "key": "preview_format",
+      "type": "choice",
+      "default": "default",
+      "title": "Camera pixel format",
+      "options": [
+        { "value": "default", "title": "Auto (Camera Default + NV21 retry)" },
+        { "value": "nv21", "title": "NV21 (YUV420SP)" },
+        { "value": "yv12", "title": "YV12 (YUV420P)" },
+        { "value": "yuy2", "title": "YUY2 (YUV422I)" }
+      ]
+    },
+    {
+      "key": "live_rear_wedge",
+      "type": "toggle",
+      "default": true,
+      "title": "Show live moving rear floor strip right behind bumper"
+    },
+    {
+      "key": "auto_fallback",
+      "type": "toggle",
+      "default": true,
+      "title": "Auto-restore stock rear view if 0 frames arrive within 3.0s"
+    },
+    {
+      "key": "show_hud_badge",
+      "type": "toggle",
+      "default": true,
+      "title": "Show live FPS / Gear / Speed / SAS HUD badge"
+    },
+    {
+      "key": "target_fps",
+      "type": "choice",
+      "default": "10",
+      "title": "Diagnostic recorder frame dump FPS (Diagnostic mode only)",
+      "options": [
+        { "value": "5", "title": "5 FPS" },
+        { "value": "10", "title": "10 FPS" },
+        { "value": "15", "title": "15 FPS" }
+      ]
+    },
+    {
+      "key": "max_duration_sec",
+      "type": "choice",
+      "default": "90",
+      "title": "Diagnostic recorder max duration (Diagnostic mode only)",
+      "options": [
+        { "value": "30", "title": "30 sec" },
+        { "value": "60", "title": "60 sec" },
+        { "value": "90", "title": "90 sec" },
+        { "value": "120", "title": "120 sec" }
+      ]
+    },
+    {
+      "key": "max_session_mb",
+      "type": "choice",
+      "default": "40",
+      "title": "Diagnostic recorder max size (Diagnostic mode only)",
+      "options": [
+        { "value": "20", "title": "20 MB" },
+        { "value": "40", "title": "40 MB" },
+        { "value": "80", "title": "80 MB" }
+      ]
+    },
+    {
+      "key": "dump_raw_frames",
+      "type": "toggle",
+      "default": true,
+      "title": "Save first 3 lossless raw frames (Diagnostic mode only)"
+    },
+    {
+      "key": "enable_hscan",
+      "type": "toggle",
+      "default": true,
+      "title": "Connect to hscan_mux for real-time wheel & steering odometry"
+    }
+  ]
+}

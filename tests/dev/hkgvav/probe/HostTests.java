@@ -1,0 +1,415 @@
+package dev.hkgvav.probe;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.File;
+import java.io.FileInputStream;
+import java.util.Arrays;
+
+/**
+ * Host unit tests for HscanFramer and CanSignals, plus live Niro EV .hscan replay.
+ */
+public final class HostTests {
+    private static int passed = 0;
+
+    private static void check(boolean cond, String msg) {
+        if (!cond) {
+            throw new AssertionError("FAILED: " + msg);
+        }
+        passed++;
+    }
+
+    private static void checkClose(double actual, double expected, double tol, String msg) {
+        if (Double.isNaN(actual) || Math.abs(actual - expected) > tol) {
+            throw new AssertionError("FAILED: " + msg + " expected=" + expected + " actual=" + actual);
+        }
+        passed++;
+    }
+
+    private static byte[] buildPacket(int[] fns, byte[][] payloads) {
+        byte[] p = new byte[HscanFramer.PACKET];
+        p[0] = (byte) 0xFF;
+        p[1] = 0x0B;
+        p[2] = (byte) 0x8E;
+        p[3] = 0x01;
+        p[4] = (byte) 0x8B;
+        p[5] = (byte) 0xC7;
+        p[6] = 0x01;
+        p[7] = 0x00;
+        p[8] = (byte) 0xC7;
+        int cnt = fns.length;
+        p[9] = (byte) (cnt & 0xFF);
+        p[10] = (byte) ((cnt >>> 8) & 0xFF);
+        int pos = 11;
+        for (int i = 0; i < cnt; i++) {
+            p[pos++] = (byte) (fns[i] & 0xFF);
+            p[pos++] = (byte) payloads[i].length;
+            System.arraycopy(payloads[i], 0, p, pos, payloads[i].length);
+            pos += payloads[i].length;
+        }
+        int x = 0;
+        for (int i = 0; i < 263; i++) {
+            x ^= (p[i] & 0xFF);
+        }
+        p[263] = (byte) x;
+        return p;
+    }
+
+    private static void testFramerAndSignals() {
+        CanSignals sig = new CanSignals();
+        HscanFramer framer = new HscanFramer(sig);
+
+        // WHL_SPD11: FL=10.0 kph (raw=320=0x0140), FR=10.5 (336=0x0150), RL=9.5 (304=0x0130), RR=10.0 (320)
+        byte[] whl = new byte[] {
+            0x40, 0x01, 0x50, 0x01, 0x30, 0x01, 0x40, 0x01
+        };
+        // SAS11: -12.3 deg -> raw = -123 = 0xFF85, spd = 20 deg/s (raw=5)
+        byte[] sas = new byte[] {
+            (byte) 0x85, (byte) 0xFF, 0x05, 0x07, 0x00
+        };
+        // VCU1: gear=7 (R) -> (7<<3)=0x38 at data[1], ready=1 -> bit5=0x20 at data[5]
+        byte[] vcu = new byte[] { 0x00, 0x38, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00 };
+        // EV_CP2: 20.5 kph -> raw = 41 = 0x0029
+        byte[] evcp2 = new byte[] { 0x29, 0x00, 0x00 };
+        // ESP12: brake = 12.3 bar -> raw = 123 = (1<<6) | 59 -> b[4]=1, b[3]=59<<2=236
+        byte[] esp12 = new byte[] { 0x00, 0x00, 0x00, (byte) (59 << 2), 0x01, 0x00, 0x00, 0x00 };
+        // PAS11
+        byte[] pas11 = new byte[] { 0x11, 0x22, 0x33, 0x44 };
+
+        byte[] good = buildPacket(
+                new int[] { CanSignals.FN_WHL_SPD11, CanSignals.FN_SAS11, CanSignals.FN_VCU1, CanSignals.FN_EV_CP2, CanSignals.FN_ESP12, CanSignals.FN_PAS11 },
+                new byte[][] { whl, sas, vcu, evcp2, esp12, pas11 });
+
+        // Prepend garbage bytes + split feed
+        byte[] stream = new byte[7 + good.length];
+        Arrays.fill(stream, 0, 7, (byte) 0x55);
+        System.arraycopy(good, 0, stream, 7, good.length);
+        framer.feed(stream, 0, 50, 100L);
+        framer.feed(stream, 50, stream.length - 50, 110L);
+
+        check(framer.packets() == 1, "resynced good packet count");
+        check(framer.badPackets() == 0, "no bad packets");
+        check(framer.resyncs() == 1, "one resync from leading garbage");
+        check(framer.records() == 6, "6 records parsed");
+
+        CanSignals.Snapshot s = sig.snapshot();
+        checkClose(s.whlFl, 10.0, 1e-4, "WHL FL");
+        checkClose(s.whlFr, 10.5, 1e-4, "WHL FR");
+        checkClose(s.whlRl, 9.5, 1e-4, "WHL RL");
+        checkClose(s.whlRr, 10.0, 1e-4, "WHL RR");
+        checkClose(s.sasDeg, -12.3, 1e-4, "SAS11 negative angle");
+        check(s.sasSpd == 20, "SAS11 speed");
+        check(s.gear == 7, "VCU1 gear R=7");
+        check(s.ready == 1, "VCU1 ready=1");
+        checkClose(s.evSpeedKph, 20.5, 1e-4, "EV_CP2 speed");
+        checkClose(s.brakeBar, 12.3, 1e-4, "ESP12 brakeBar");
+        check("11223344".equals(s.pas11Hex), "PAS11 hex");
+
+        // Positive SAS11
+        byte[] sasPos = new byte[] { 0x64, 0x00, 0x02, 0x07, 0x00 }; // +10.0 deg
+        byte[] pkt2 = buildPacket(new int[] { CanSignals.FN_SAS11 }, new byte[][] { sasPos });
+        framer.feed(pkt2, 0, pkt2.length, 120L);
+        checkClose(sig.snapshot().sasDeg, 10.0, 1e-4, "SAS11 positive angle");
+
+        // Corrupt XOR
+        byte[] badXor = pkt2.clone();
+        badXor[263] ^= 0x01;
+        framer.feed(badXor, 0, badXor.length, 130L);
+        check(framer.badPackets() == 1, "corrupt XOR rejected");
+
+        // Bad record count
+        byte[] badCnt = pkt2.clone();
+        badCnt[9] = 99;
+        int x = 0;
+        for (int i = 0; i < 263; i++) x ^= (badCnt[i] & 0xFF);
+        badCnt[263] = (byte) x;
+        framer.feed(badCnt, 0, badCnt.length, 140L);
+        check(framer.badPackets() == 2, "bad count rejected");
+    }
+
+    private static void testLiveCaptureReplay() throws Exception {
+        File hscan = new File("G:\\github\\HKG_headunit_vess\\log\\HKG_VESS\\rec-20261109-082413.hscan");
+        if (!hscan.isFile()) {
+            System.out.println("HostTests: live .hscan not found, skipping replay check");
+            return;
+        }
+        CanSignals sig = new CanSignals();
+        HscanFramer framer = new HscanFramer(sig);
+        DataInputStream dis = new DataInputStream(new FileInputStream(hscan));
+        byte[] hdr = new byte[12];
+        byte[] chunk = new byte[4096];
+        try {
+            while (true) {
+                try {
+                    dis.readFully(hdr);
+                } catch (EOFException eof) {
+                    break;
+                }
+                long dt = 0;
+                for (int i = 0; i < 8; i++) dt |= (hdr[i] & 0xFFL) << (8 * i);
+                int len = (hdr[8] & 0xFF)
+                        | ((hdr[9] & 0xFF) << 8)
+                        | ((hdr[10] & 0xFF) << 16)
+                        | ((hdr[11] & 0xFF) << 24);
+                if (len <= 0 || len > 1048576) {
+                    throw new AssertionError("Invalid chunk len in live hscan: " + len);
+                }
+                if (chunk.length < len) {
+                    chunk = new byte[len];
+                }
+                dis.readFully(chunk, 0, len);
+                framer.feed(chunk, 0, len, dt);
+            }
+        } finally {
+            dis.close();
+        }
+        check(framer.packets() == 3736, "live hscan packets == 3736, got " + framer.packets());
+        check(framer.badPackets() == 0, "live hscan badPackets == 0, got " + framer.badPackets());
+        check(sig.fnCount(CanSignals.FN_WHL_SPD11) == 934, "live WHL_SPD11 == 934, got " + sig.fnCount(CanSignals.FN_WHL_SPD11));
+        check(sig.fnCount(CanSignals.FN_SAS11) == 934, "live SAS11 == 934, got " + sig.fnCount(CanSignals.FN_SAS11));
+        check(sig.whlMinKph() > 40.0 && sig.whlMaxKph() < 95.0,
+                "live WHL range plausible: " + sig.whlMinKph() + ".." + sig.whlMaxKph());
+        check(sig.sasMinDeg() < -50.0 && sig.sasMaxDeg() > 5.0,
+                "live SAS range plausible: " + sig.sasMinDeg() + ".." + sig.sasMaxDeg());
+        System.out.println("HostTests: live .hscan replay OK (packets=" + framer.packets()
+                + ", WHL=" + sig.fnCount(CanSignals.FN_WHL_SPD11)
+                + ", SAS=" + sig.fnCount(CanSignals.FN_SAS11) + ")");
+    }
+
+    public static void main(String[] args) throws Exception {
+        testFramerAndSignals();
+        testLiveCaptureReplay();
+        testSummaryFormatting();
+        testVavCalibrationProjection();
+        testVavMeshAndToroidalGeometry();
+        testOdometrySyntheticAndTroughReversal();
+        testRun3HscanOdometryReplay();
+        System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
+    }
+
+    private static void testVavMeshAndToroidalGeometry() {
+        VavMesh mesh = VavMesh.get();
+        VavMesh.FuseMesh fuse = mesh.fuse;
+        VavMesh.WedgeMesh wedge = mesh.wedge;
+
+        check(fuse.vertexCount == (VavMesh.FUSE_NX + 1) * (VavMesh.FUSE_NY + 1), "fuse vertex count");
+        check(fuse.indexCount > 100 && (fuse.indexCount % 3) == 0, "fuse non-empty triangles: " + fuse.indexCount);
+        check(wedge.vertexCount == (VavMesh.WEDGE_NX + 1) * (VavMesh.WEDGE_NY + 1), "wedge vertex count");
+        check(wedge.indexCount > 50 && (wedge.indexCount % 3) == 0, "wedge non-empty triangles: " + wedge.indexCount);
+        check(mesh.gridVertexCount == 32, "grid 16 lines = 32 verts");
+
+        for (int i = 0; i < fuse.vertexCount; i++) {
+            int b = i * VavMesh.FUSE_FLOATS_PER_VERT;
+            float uN = fuse.vertices[b + 2];
+            float vN = fuse.vertices[b + 3];
+            float alpha = fuse.vertices[b + 4];
+            check(uN >= 0.0f && uN <= 1.0f, "fuse uN in [0,1]");
+            check(vN >= 0.0f && vN <= 1.0f, "fuse vN in [0,1]");
+            check(alpha >= 0.0f && alpha <= 0.861f, "fuse alpha in [0,0.86]");
+        }
+        for (int i = 0; i < wedge.vertexCount; i++) {
+            int b = i * VavMesh.WEDGE_FLOATS_PER_VERT;
+            float uN = wedge.vertices[b + 2];
+            float vN = wedge.vertices[b + 3];
+            float alpha = wedge.vertices[b + 4];
+            check(uN >= 0.0f && uN <= 1.0f, "wedge uN in [0,1]");
+            check(vN >= 0.0f && vN <= 1.0f, "wedge vN in [0,1]");
+            check(alpha >= 0.0f && alpha <= 0.551f, "wedge alpha in [0,0.55]");
+        }
+
+        // Verify all emitted triangles have interior content and low midpoint projection error
+        double maxErrU = 0.0;
+        double maxErrV = 0.0;
+        double[] uvExact = new double[2];
+        for (int t = 0; t < fuse.indexCount; t += 3) {
+            int i0 = fuse.indices[t] & 0xFFFF;
+            int i1 = fuse.indices[t + 1] & 0xFFFF;
+            int i2 = fuse.indices[t + 2] & 0xFFFF;
+            check(i0 < fuse.vertexCount && i1 < fuse.vertexCount && i2 < fuse.vertexCount, "valid tri idx");
+            int b0 = i0 * VavMesh.FUSE_FLOATS_PER_VERT;
+            int b1 = i1 * VavMesh.FUSE_FLOATS_PER_VERT;
+            int b2 = i2 * VavMesh.FUSE_FLOATS_PER_VERT;
+
+            float a0 = fuse.vertices[b0 + 4], a1 = fuse.vertices[b1 + 4], a2 = fuse.vertices[b2 + 4];
+            float m0 = fuse.vertices[b0 + 5], m1 = fuse.vertices[b1 + 5], m2 = fuse.vertices[b2 + 5];
+            check(a0 >= 0.01f || a1 >= 0.01f || a2 >= 0.01f, "fuse tri has visible alpha");
+            check(m0 > 0.0f || m1 > 0.0f || m2 > 0.0f, "fuse tri has above-bumper margin");
+
+            // Check triangle centroid interpolation against exact projection on interior triangles
+            if (a0 > 0.01f && a1 > 0.01f && a2 > 0.01f) {
+                double xc = (fuse.vertices[b0] + fuse.vertices[b1] + fuse.vertices[b2]) / 3.0;
+                double yc = (fuse.vertices[b0 + 1] + fuse.vertices[b1 + 1] + fuse.vertices[b2 + 1]) / 3.0;
+                if (VavCalibration.projectGroundToImage(xc, yc, uvExact)) {
+                    double ui = ((fuse.vertices[b0 + 2] + fuse.vertices[b1 + 2] + fuse.vertices[b2 + 2]) / 3.0) * VavCalibration.IMG_W;
+                    double vi = (1.0 - (fuse.vertices[b0 + 3] + fuse.vertices[b1 + 3] + fuse.vertices[b2 + 3]) / 3.0) * VavCalibration.IMG_H;
+                    maxErrU = Math.max(maxErrU, Math.abs(uvExact[0] - ui));
+                    maxErrV = Math.max(maxErrV, Math.abs(uvExact[1] - vi));
+                }
+            }
+        }
+        check(maxErrU < 1.2, "fuse mesh maxErrU < 1.2 px, got " + maxErrU);
+        check(maxErrV < 0.6, "fuse mesh maxErrV < 0.6 px, got " + maxErrV);
+
+        // Verify toroidal active window centered at (+0.70, 0) covers all 4 VAV corners with >= 4 cells clear margin
+        double worldSize = 14.08;
+        double activeHalf = 6.6;
+        double cellM = worldSize / 64.0; // 0.22 m
+        double[] cX = { VavMesh.VAV_X_MIN, VavMesh.VAV_X_MAX };
+        double[] cY = { -VavMesh.VAV_Y_HALF, VavMesh.VAV_Y_HALF };
+        double maxRadius = 0.0;
+        for (int ix = 0; ix < 2; ix++) {
+            for (int iy = 0; iy < 2; iy++) {
+                double d = Math.hypot(cX[ix] - 0.70, cY[iy]);
+                if (d > maxRadius) maxRadius = d;
+            }
+        }
+        check(maxRadius <= 6.05 && maxRadius < activeHalf, "toroidal radius <= 6.05 < 6.6: " + maxRadius);
+        int activeCells = (int) Math.ceil((2.0 * activeHalf) / cellM);
+        check(64 - activeCells >= 4, "toroidal clear margin >= 4 cells: " + (64 - activeCells));
+        System.out.println(String.format("HostTests: VavMesh OK (fuse=%d idx, wedge=%d idx, errU=%.2fpx, errV=%.2fpx, r=%.2fm)",
+                fuse.indexCount, wedge.indexCount, maxErrU, maxErrV, maxRadius));
+    }
+
+    private static void testVavCalibrationProjection() {
+        double[] uvL = new double[2];
+        double[] uvM = new double[2];
+        double[] uvR = new double[2];
+
+        double x1m = -VavCalibration.REAR_OVERHANG_M - 1.0;
+        check(VavCalibration.projectGroundToImage(x1m, +1.0, uvL), "1m left visible");
+        check(VavCalibration.projectGroundToImage(x1m, 0.0, uvM), "1m mid visible");
+        check(VavCalibration.projectGroundToImage(x1m, -1.0, uvR), "1m right visible");
+
+        check(uvL[0] < VavCalibration.CX && uvR[0] > VavCalibration.CX, "mirror horizontal convention at 1m");
+        double span1m = uvR[0] - uvL[0];
+        check(span1m > 620.0 && span1m < 720.0, "1m 2.0m-span plausible: " + span1m);
+        check(uvM[1] > 380.0 && uvM[1] < 450.0, "1m vertical coord plausible: " + uvM[1]);
+
+        double xHalf = -VavCalibration.REAR_OVERHANG_M - 0.5;
+        check(VavCalibration.projectGroundToImage(xHalf, 0.0, uvM), "0.5m mid visible");
+        check(uvM[1] > 500.0 && uvM[1] < 580.0, "0.5m vertical coord plausible: " + uvM[1]);
+
+        double xFar = -VavCalibration.REAR_OVERHANG_M - 2.5;
+        check(VavCalibration.projectGroundToImage(xFar, 0.0, uvM), "2.5m mid visible");
+        check(uvM[1] > 240.0 && uvM[1] < 310.0, "2.5m vertical coord plausible: " + uvM[1]);
+    }
+
+    private static void testOdometrySyntheticAndTroughReversal() {
+        OdometryTracker odom = new OdometryTracker();
+        CanSignals.Snapshot snap = new CanSignals.Snapshot();
+
+        // 1) Forward 1.0 s at 3.6 kph (1.0 m/s) with +200 deg SAS (LEFT/CCW)
+        snap.gear = 5;
+        snap.sasDeg = 200.0;
+        snap.whlRl = 3.6;
+        snap.whlRr = 3.6;
+        for (int i = 0; i <= 10; i++) {
+            odom.onTelemetry(CanSignals.FN_WHL_SPD11, snap, 1000L + i * 100L);
+        }
+        OdometryTracker.Pose p1 = new OdometryTracker.Pose();
+        odom.poseAt(2000L, p1);
+        check(p1.x > 0.90 && p1.x < 1.05, "fwd x ~ 1m: " + p1.x);
+        check(p1.y > 0.0 && p1.psi > 0.05, "+SAS in D turns left (+y, +psi)");
+
+        // 2) Rolling D -> N -> R transition while coasting down before trough -> reversal
+        snap.gear = 6;
+        snap.whlRl = 0.8;
+        snap.whlRr = 0.8;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, snap, 2100L);
+        double xBeforeStop = p1.x;
+        odom.latest(p1);
+        check(p1.x > xBeforeStop, "coasting in N keeps forward motion until stopped");
+
+        snap.gear = 7;
+        snap.whlRl = 0.30;
+        snap.whlRr = 0.30;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, snap, 2200L);
+        odom.latest(p1);
+        check(p1.x > xBeforeStop, "rolling R shift above trough (0.30 kph decel) still moves forward");
+
+        // Trough reached (<= 0.15 kph) -> reverses
+        snap.whlRl = 0.10;
+        snap.whlRr = 0.10;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, snap, 2300L);
+        double xAtTrough = 0.0;
+        odom.latest(p1);
+        xAtTrough = p1.x;
+        snap.sasDeg = 0.0;
+        snap.whlRl = 3.6;
+        snap.whlRr = 3.6;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, snap, 2400L);
+        for (int i = 1; i <= 10; i++) {
+            odom.onTelemetry(CanSignals.FN_WHL_SPD11, snap, 2400L + i * 100L);
+        }
+        odom.poseAt(2900L, p1);
+        check(p1.x < xAtTrough - 0.35, "reverse after trough decreases x & poseAt interpolates");
+        System.out.println("HostTests: calibration + odometry unit checks OK");
+    }
+
+    private static void testRun3HscanOdometryReplay() throws Exception {
+        File hscan = new File("J:\\VAV_PROBE\\session-20261129-220322\\hscan.bin");
+        if (!hscan.isFile()) {
+            System.out.println("HostTests: Run #3 hscan.bin not mounted, skipping closed-loop replay");
+            return;
+        }
+        final OdometryTracker odom = new OdometryTracker();
+        CanSignals sig = new CanSignals();
+        sig.setSink(new CanSignals.TelemetrySink() {
+            @Override
+            public void onRelevantRecord(int fn, CanSignals.Snapshot snap, long tMs) {
+                odom.onTelemetry(fn, snap, tMs);
+            }
+        });
+        HscanFramer framer = new HscanFramer(sig);
+        DataInputStream dis = new DataInputStream(new FileInputStream(hscan));
+        byte[] hdr = new byte[12];
+        byte[] chunk = new byte[4096];
+        try {
+            while (true) {
+                try {
+                    dis.readFully(hdr);
+                } catch (EOFException eof) {
+                    break;
+                }
+                long dt = 0;
+                for (int i = 0; i < 8; i++) dt |= (hdr[i] & 0xFFL) << (8 * i);
+                int len = (hdr[8] & 0xFF)
+                        | ((hdr[9] & 0xFF) << 8)
+                        | ((hdr[10] & 0xFF) << 16)
+                        | ((hdr[11] & 0xFF) << 24);
+                if (chunk.length < len) chunk = new byte[len];
+                dis.readFully(chunk, 0, len);
+                framer.feed(chunk, 0, len, dt);
+            }
+        } finally {
+            dis.close();
+        }
+        OdometryTracker.Pose endPose = new OdometryTracker.Pose();
+        odom.latest(endPose);
+        double posErr = Math.hypot(endPose.x, endPose.y);
+        double psiDeg = Math.toDegrees(endPose.psi);
+        check(endPose.cumDistM >= 15.5 && endPose.cumDistM <= 17.0,
+                "Run #3 totalDistM ~ 16.2m: " + endPose.cumDistM);
+        check(Math.abs(psiDeg) < 1.5, "Run #3 loop-closure |psiDeg| < 1.5: " + psiDeg);
+        check(posErr < 0.35, "Run #3 loop-closure posErr < 0.35m: " + posErr);
+        System.out.println("HostTests: Run #3 closed-loop HSCAN+Odometry replay OK (dist="
+                + String.format("%.2fm", endPose.cumDistM)
+                + ", end=(" + String.format("%.3f, %.3f", endPose.x, endPose.y)
+                + "), psi=" + String.format("%.2fdeg", psiDeg) + ")");
+    }
+
+    private static void testSummaryFormatting() {
+        CanSignals sig = new CanSignals();
+        byte[] vcuR = new byte[] { 0x00, 0x38, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00 };
+        byte[] whl = new byte[] { 0x40, 0x00, 0x40, 0x00, 0x40, 0x00, 0x40, 0x00 }; // 2.0 kph
+        byte[] sas = new byte[] { 0x00, 0x00, 0x00, 0x07, 0x00 };
+        sig.onRecord(CanSignals.FN_VCU1, vcuR, 0, vcuR.length, 10L);
+        sig.onRecord(CanSignals.FN_WHL_SPD11, whl, 0, whl.length, 20L);
+        sig.onRecord(CanSignals.FN_SAS11, sas, 0, sas.length, 30L);
+        String txt = sig.summaryText();
+        check(txt.contains("WHL_SPD11(0x29): count=1 nz=1"), "summary WHL");
+        check(txt.contains("gears=7"), "summary gear R=7");
+        check("0007".equals(CanSignals.toHex(new byte[] { 0x00, 0x07 }, 0, 2)), "toHex check");
+    }
+}

@@ -1,0 +1,24 @@
+{
+  "id": "vav-probe",
+  "name": "Virtual Around View",
+  "version": "0.5.0",
+  "hmgapi": ">=1.0.0",
+  "live": true,
+  "authors": ["local-dev"],
+  "license": "AGPL-3.0",
+  "description": "Real-time GPU zero-copy Virtual Around View (single-rear-camera temporal BEV mosaicing) with HSCAN odometry for Gen5W Niro EV.",
+  "hooks": {
+    "jar": "hooks.jar",
+    "entry": "dev.hkgvav.probe.VavProbeEntry"
+  },
+  "usb": ["VAV_PROBE"],
+  "services": [
+    {
+      "name": "sync-probe",
+      "script": "bin/sync-probe.sh",
+      "user": "root",
+      "start": "android",
+      "restart": true
+    }
+  ]
+}

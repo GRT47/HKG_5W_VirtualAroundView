@@ -1,0 +1,1197 @@
+package dev.hkgvav.probe;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.SurfaceTexture;
+import android.graphics.Typeface;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
+import android.opengl.GLUtils;
+import android.opengl.Matrix;
+import android.os.SystemClock;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
+import java.util.Locale;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/**
+ * High-FPS Mali-400 MP2 OpenGL ES 2.0 renderer for Virtual Around View (v0.5.0).
+ * Optimizations:
+ *  - Precomputed non-uniform BEV vertex meshes (VavMesh) -> zero atan/sqrt/exp in fragment shaders.
+ *  - 512x512 toroidal world FBO (14.08m x 14.08m, 0.22m/cell) centered on car body (+0.70m).
+ *  - Separated background + lightweight rear live-wedge pass (renders only ~26k pixels).
+ *  - Pre-warmed OEM car sprite, shadow, and title pill across sessions.
+ *  - In-GL HUD badge updated via texSubImage2D every 250ms (zero Android View overdraw).
+ */
+public final class VavGlRenderer implements GLSurfaceView.Renderer {
+    public static final float WORLD_SIZE_M = 14.08f;
+    public static final int FBO_SIZE = 512;
+    public static final int CELL_PX = 8;
+    public static final float CELL_M = WORLD_SIZE_M / (FBO_SIZE / CELL_PX); // 0.22 m/cell
+    public static final float ACTIVE_HALF_M = 6.6f;
+
+    public static final float VAV_X_MIN = VavMesh.VAV_X_MIN;
+    public static final float VAV_X_MAX = VavMesh.VAV_X_MAX;
+    public static final float VAV_Y_HALF = VavMesh.VAV_Y_HALF;
+
+    private static final int HUD_BMP_W = 580;
+    private static final int HUD_BMP_H = 36;
+    private static final int TITLE_BMP_W = 248;
+    private static final int TITLE_BMP_H = 34;
+
+    private static final Object ASSET_LOCK = new Object();
+    private static volatile boolean prewarmStarted;
+    private static boolean assetsReady;
+    private static Bitmap cachedCarBmp;
+    private static Bitmap cachedShadowBmp;
+    private static Bitmap cachedTitleBmp;
+    private static boolean cachedIsOemCar;
+
+    public interface Callbacks {
+        void onSurfaceTextureReady(SurfaceTexture st);
+        void onBlackFrameDetected();
+        void onGlError(String detail);
+    }
+
+    private static final String VS_LIVE =
+            "attribute vec2 aPos;\n"
+            + "attribute vec2 aTex;\n"
+            + "uniform mat4 uTexMatrix;\n"
+            + "uniform float uCropSpan;\n"
+            + "varying vec2 vTex;\n"
+            + "void main() {\n"
+            + "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
+            + "  float u = 0.5 + (aTex.x - 0.5) * uCropSpan;\n"
+            + "  vTex = (uTexMatrix * vec4(u, aTex.y, 0.0, 1.0)).xy;\n"
+            + "}\n";
+
+    private static final String FS_LIVE =
+            "#extension GL_OES_EGL_image_external : require\n"
+            + "precision mediump float;\n"
+            + "uniform samplerExternalOES sCam;\n"
+            + "varying vec2 vTex;\n"
+            + "void main() {\n"
+            + "  gl_FragColor = texture2D(sCam, vTex);\n"
+            + "}\n";
+
+    private static final String VS_FUSE =
+            "attribute vec2 aVehPos;\n"
+            + "attribute vec2 aCamUv;\n"
+            + "attribute vec2 aMeta;\n"
+            + "uniform vec4 uPoseBase;\n"   // wrappedBaseX, wrappedBaseY, cosPsi, sinPsi
+            + "uniform float uWorldSize;\n"
+            + "uniform vec2 uTileOffset;\n"
+            + "uniform mat4 uTexMatrix;\n"
+            + "varying vec2 vCamUv;\n"
+            + "varying vec2 vMeta;\n"
+            + "void main() {\n"
+            + "  float wx = uPoseBase.x + uPoseBase.z * aVehPos.x - uPoseBase.w * aVehPos.y;\n"
+            + "  float wy = uPoseBase.y + uPoseBase.w * aVehPos.x + uPoseBase.z * aVehPos.y;\n"
+            + "  vec2 uv = (vec2(wx, wy) / uWorldSize) - uTileOffset;\n"
+            + "  gl_Position = vec4(2.0 * uv - 1.0, 0.0, 1.0);\n"
+            + "  vCamUv = (uTexMatrix * vec4(aCamUv, 0.0, 1.0)).xy;\n"
+            + "  vMeta = aMeta;\n"
+            + "}\n";
+
+    private static final String FS_FUSE =
+            "#extension GL_OES_EGL_image_external : require\n"
+            + "precision mediump float;\n"
+            + "uniform samplerExternalOES sCam;\n"
+            + "uniform vec4 uSteps;\n"      // stepXx, stepXy, stepYx, stepYy
+            + "varying vec2 vCamUv;\n"
+            + "varying vec2 vMeta;\n"
+            + "bool isGuide(vec3 c) {\n"
+            + "  bool bl = (c.b > 0.43) && ((c.b - c.r) > 0.21) && ((c.b - c.g) > 0.15);\n"
+            + "  bool rd = (c.r > 0.53) && ((c.r - c.g) > 0.25) && ((c.r - c.b) > 0.25);\n"
+            + "  bool yl = (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.24) && ((c.r - c.b) > 0.28)\n"
+            + "            && ((c.r - c.g) < 0.16) && ((c.g - c.r) < 0.10);\n"
+            + "  return bl || rd || yl;\n"
+            + "}\n"
+            + "void main() {\n"
+            + "  if (vMeta.x < 0.02 || vMeta.y <= 0.0) discard;\n"
+            + "  vec4 c0 = texture2D(sCam, vCamUv);\n"
+            + "  vec4 c1 = texture2D(sCam, vCamUv - uSteps.xy);\n"
+            + "  vec4 c2 = texture2D(sCam, vCamUv + uSteps.xy);\n"
+            + "  vec4 c3 = texture2D(sCam, vCamUv - uSteps.zw);\n"
+            + "  vec4 c4 = texture2D(sCam, vCamUv + uSteps.zw);\n"
+            + "  if (isGuide(c0.rgb) || isGuide(c1.rgb) || isGuide(c2.rgb) || isGuide(c3.rgb) || isGuide(c4.rgb)) discard;\n"
+            + "  float glareW = (c0.r > 0.90 && c0.g > 0.90 && c0.b > 0.90) ? 0.12 : 1.0;\n"
+            + "  float alpha = vMeta.x * glareW;\n"
+            + "  if (alpha < 0.02) discard;\n"
+            + "  gl_FragColor = vec4(c0.rgb, alpha);\n"
+            + "}\n";
+
+    private static final String VS_VAV_BG =
+            "attribute vec2 aPos;\n"
+            + "attribute vec2 aTex;\n"
+            + "uniform vec4 uPoseBase;\n"   // wrappedBaseX, wrappedBaseY, cosPsi, sinPsi
+            + "uniform float uWorldSize;\n"
+            + "varying vec2 vWorldUv;\n"
+            + "void main() {\n"
+            + "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
+            + "  float xv = -3.8 + aTex.y * 9.0;\n"
+            + "  float yv = 4.0 - aTex.x * 8.0;\n"
+            + "  float wx = uPoseBase.x + uPoseBase.z * xv - uPoseBase.w * yv;\n"
+            + "  float wy = uPoseBase.y + uPoseBase.w * xv + uPoseBase.z * yv;\n"
+            + "  vWorldUv = vec2(wx, wy) / uWorldSize;\n"
+            + "}\n";
+
+    private static final String FS_VAV_BG =
+            "precision mediump float;\n"
+            + "uniform sampler2D sWorld;\n"
+            + "varying vec2 vWorldUv;\n"
+            + "void main() {\n"
+            + "  vec4 wSample = texture2D(sWorld, vWorldUv);\n"
+            + "  vec3 slate = vec3(0.078, 0.098, 0.133);\n"
+            + "  vec3 floorCol = wSample.rgb / max(wSample.a, 0.035);\n"
+            + "  float vis = smoothstep(0.03, 0.16, wSample.a);\n"
+            + "  gl_FragColor = vec4(mix(slate, floorCol, vis), 1.0);\n"
+            + "}\n";
+
+    private static final String VS_WEDGE =
+            "attribute vec2 aPos;\n"
+            + "attribute vec2 aCamUv;\n"
+            + "attribute float aAlpha;\n"
+            + "uniform mat4 uTexMatrix;\n"
+            + "varying vec2 vCamUv;\n"
+            + "varying float vAlpha;\n"
+            + "void main() {\n"
+            + "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
+            + "  vCamUv = (uTexMatrix * vec4(aCamUv, 0.0, 1.0)).xy;\n"
+            + "  vAlpha = aAlpha;\n"
+            + "}\n";
+
+    private static final String FS_WEDGE =
+            "#extension GL_OES_EGL_image_external : require\n"
+            + "precision mediump float;\n"
+            + "uniform samplerExternalOES sCam;\n"
+            + "varying vec2 vCamUv;\n"
+            + "varying float vAlpha;\n"
+            + "bool isGuide(vec3 c) {\n"
+            + "  bool bl = (c.b > 0.43) && ((c.b - c.r) > 0.21) && ((c.b - c.g) > 0.15);\n"
+            + "  bool rd = (c.r > 0.53) && ((c.r - c.g) > 0.25) && ((c.r - c.b) > 0.25);\n"
+            + "  bool yl = (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.24) && ((c.r - c.b) > 0.28)\n"
+            + "            && ((c.r - c.g) < 0.16) && ((c.g - c.r) < 0.10);\n"
+            + "  return bl || rd || yl;\n"
+            + "}\n"
+            + "void main() {\n"
+            + "  if (vAlpha < 0.01) discard;\n"
+            + "  vec4 liveC = texture2D(sCam, vCamUv);\n"
+            + "  if (isGuide(liveC.rgb)) discard;\n"
+            + "  gl_FragColor = vec4(liveC.rgb, vAlpha);\n"
+            + "}\n";
+
+    private static final String VS_SPRITE =
+            "attribute vec2 aPos;\n"
+            + "attribute vec2 aTex;\n"
+            + "varying vec2 vTex;\n"
+            + "void main() {\n"
+            + "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
+            + "  vTex = aTex;\n"
+            + "}\n";
+
+    private static final String FS_SPRITE =
+            "precision mediump float;\n"
+            + "uniform sampler2D sTex;\n"
+            + "varying vec2 vTex;\n"
+            + "void main() {\n"
+            + "  gl_FragColor = texture2D(sTex, vTex);\n"
+            + "}\n";
+
+    private static final String VS_COLOR =
+            "attribute vec2 aPos;\n"
+            + "void main() {\n"
+            + "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
+            + "}\n";
+
+    private static final String FS_COLOR =
+            "precision mediump float;\n"
+            + "uniform vec4 uColor;\n"
+            + "void main() {\n"
+            + "  gl_FragColor = uColor;\n"
+            + "}\n";
+
+    private static final float[] FULL_QUAD = {
+            -1f, -1f, 0f, 0f,
+             1f, -1f, 1f, 0f,
+            -1f,  1f, 0f, 1f,
+             1f,  1f, 1f, 1f
+    };
+
+    private static final float[] CAR_SHADOW_QUAD;
+    private static final float[] CAR_SPRITE_QUAD;
+    static {
+        float ndcLeft = -(float) (VavCalibration.WIDTH_MIRRORS_M * 0.5) / VAV_Y_HALF;
+        float ndcRight = -ndcLeft;
+        float ndcRear = 2.0f * ((-(float) VavCalibration.REAR_OVERHANG_M - VAV_X_MIN) / (VAV_X_MAX - VAV_X_MIN)) - 1.0f;
+        float ndcFront = 2.0f * (((float) (VavCalibration.WHEELBASE_M + VavCalibration.FRONT_OVERHANG_M) - VAV_X_MIN) / (VAV_X_MAX - VAV_X_MIN)) - 1.0f;
+
+        CAR_SPRITE_QUAD = new float[] {
+                ndcLeft,  ndcRear,  0f, 1f,
+                ndcRight, ndcRear,  1f, 1f,
+                ndcLeft,  ndcFront, 0f, 0f,
+                ndcRight, ndcFront, 1f, 0f
+        };
+        float sxOff = 0.030f;
+        float syOff = -0.025f;
+        CAR_SHADOW_QUAD = new float[] {
+                ndcLeft - 0.02f + sxOff,  ndcRear - 0.015f + syOff,  0f, 1f,
+                ndcRight + 0.02f + sxOff, ndcRear - 0.015f + syOff,  1f, 1f,
+                ndcLeft - 0.02f + sxOff,  ndcFront + 0.015f + syOff, 0f, 0f,
+                ndcRight + 0.02f + sxOff, ndcFront + 0.015f + syOff, 1f, 0f
+        };
+    }
+
+    private final Context ctx;
+    private final OdometryTracker odometry;
+    private final ProbeSession session;
+    private final Callbacks callbacks;
+
+    private volatile SurfaceTexture surfaceTexture;
+    private volatile boolean hasNewFrame;
+    private volatile boolean hasEverReceivedFrame;
+    private volatile boolean resetPending;
+
+    private final float[] texMat = new float[16];
+    private final OdometryTracker.Pose poseBuf = new OdometryTracker.Pose();
+    private final float[] arcVerts = new float[22 * 4];
+    private final float[] hudQuadVerts = new float[16];
+    private final float[] titleQuadVerts = new float[16];
+    private final float[] cornerXv = new float[4];
+    private final float[] cornerYv = new float[4];
+
+    private VavMesh mesh;
+    private FloatBuffer fullQuadBuf;
+    private FloatBuffer spriteQuadBuf;
+    private FloatBuffer shadowQuadBuf;
+    private FloatBuffer fuseVertBuf;
+    private ShortBuffer fuseIdxBuf;
+    private FloatBuffer wedgeVertBuf;
+    private ShortBuffer wedgeIdxBuf;
+    private FloatBuffer gridBuf;
+    private FloatBuffer arcBuf;
+    private FloatBuffer hudQuadBuf;
+    private FloatBuffer titleQuadBuf;
+    private ByteBuffer sanityBuf;
+
+    private int progLive;
+    private int liveAPos, liveATex, liveUMat, liveUCrop, liveUSCam;
+
+    private int progFuse;
+    private int fuseAVeh, fuseACamUv, fuseAMeta, fuseUPoseBase, fuseUWorldSize, fuseUTileOff, fuseUTexMat, fuseUSCam, fuseUSteps;
+
+    private int progVavBg;
+    private int bgAPos, bgATex, bgUPoseBase, bgUWorldSize, bgUSWorld;
+
+    private int progWedge;
+    private int wdgAPos, wdgACamUv, wdgAAlpha, wdgUTexMat, wdgUSCam;
+
+    private int progSprite;
+    private int sprAPos, sprATex, sprUSTex;
+
+    private int progColor;
+    private int colAPos, colUColor;
+
+    private int oesTexId;
+    private int fboWorldId;
+    private int texWorldId;
+    private int texCarId;
+    private int texShadowId;
+    private int texTitleId;
+    private int texHudId;
+
+    private Bitmap hudBmp;
+    private Canvas hudCanvas;
+    private Paint hudBgPaint;
+    private Paint hudTextPaint;
+    private String lastHudText = "";
+    private long lastHudUploadMs;
+
+    private int viewW = 1780;
+    private int viewH = 720;
+    private int cachedHudLiveW = -1;
+    private int cachedTitleVavW = -1;
+    private int cachedLayoutViewH = -1;
+
+    private int lastMinCx = Integer.MIN_VALUE;
+    private int lastMaxCx;
+    private int lastMinCy;
+    private int lastMaxCy;
+
+    private boolean hasFusedOnce;
+    private double lastFusedX;
+    private double lastFusedY;
+    private double lastFusedPsi;
+
+    private long frameCount;
+    private int fusedKeyframes;
+    private long fpsWindowStartMs;
+    private int fpsWindowFrames;
+    private float measuredFps;
+    private boolean sanityChecked;
+
+    public static void prewarmAsync(final Context ctx) {
+        if (ctx == null || prewarmStarted) return;
+        prewarmStarted = true;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                VavMesh.get();
+                ensureStaticAssets(ctx);
+                RearCameraHooks.logBoot("VavGlRenderer prewarm ok (oemCar=" + cachedIsOemCar + ")");
+            }
+        }, "vav-prewarm");
+        t.setPriority(Thread.NORM_PRIORITY);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void ensureStaticAssets(Context ctx) {
+        synchronized (ASSET_LOCK) {
+            if (assetsReady && cachedCarBmp != null && !cachedCarBmp.isRecycled()
+                    && cachedShadowBmp != null && !cachedShadowBmp.isRecycled()
+                    && cachedTitleBmp != null && !cachedTitleBmp.isRecycled()) {
+                return;
+            }
+            Bitmap car = loadOemCarBitmap(ctx);
+            if (car != null) {
+                cachedIsOemCar = true;
+            } else {
+                car = buildProceduralCarBitmap();
+                cachedIsOemCar = false;
+            }
+            cachedCarBmp = car;
+            cachedShadowBmp = buildShadowBitmap(car);
+            cachedTitleBmp = buildTitleBadgeBitmap();
+            assetsReady = true;
+        }
+    }
+
+    public VavGlRenderer(Context ctx, OdometryTracker odometry, ProbeSession session, Callbacks callbacks) {
+        this.ctx = ctx;
+        this.odometry = odometry;
+        this.session = session;
+        this.callbacks = callbacks;
+        Matrix.setIdentityM(texMat, 0);
+    }
+
+    public SurfaceTexture surfaceTexture() {
+        return surfaceTexture;
+    }
+
+    public void notifyFrameAvailable() {
+        hasNewFrame = true;
+    }
+
+    public void requestResetMosaic() {
+        resetPending = true;
+    }
+
+    @Override
+    public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        try {
+            mesh = VavMesh.get();
+            cornerXv[0] = mesh.fuse.minXv; cornerYv[0] = mesh.fuse.minYv;
+            cornerXv[1] = mesh.fuse.maxXv; cornerYv[1] = mesh.fuse.minYv;
+            cornerXv[2] = mesh.fuse.minXv; cornerYv[2] = mesh.fuse.maxYv;
+            cornerXv[3] = mesh.fuse.maxXv; cornerYv[3] = mesh.fuse.maxYv;
+
+            fullQuadBuf = makeFloatBuffer(FULL_QUAD);
+            spriteQuadBuf = makeFloatBuffer(CAR_SPRITE_QUAD);
+            shadowQuadBuf = makeFloatBuffer(CAR_SHADOW_QUAD);
+            fuseVertBuf = makeFloatBuffer(mesh.fuse.vertices);
+            fuseIdxBuf = makeShortBuffer(mesh.fuse.indices);
+            wedgeVertBuf = makeFloatBuffer(mesh.wedge.vertices);
+            wedgeIdxBuf = makeShortBuffer(mesh.wedge.indices);
+            gridBuf = makeFloatBuffer(mesh.gridLines);
+            arcBuf = makeFloatBuffer(arcVerts);
+            hudQuadBuf = makeFloatBuffer(hudQuadVerts);
+            titleQuadBuf = makeFloatBuffer(titleQuadVerts);
+            sanityBuf = ByteBuffer.allocateDirect(4 * 4 * 4).order(ByteOrder.nativeOrder());
+
+            compilePrograms();
+            createOesTexture();
+            createWorldFbo();
+            createCarAndBadgeTextures();
+
+            SurfaceTexture st = new SurfaceTexture(oesTexId);
+            this.surfaceTexture = st;
+            this.fpsWindowStartMs = SystemClock.uptimeMillis();
+            if (session != null) {
+                session.addEvent(String.format(Locale.US,
+                        "vav_gl_init renderer=%s ver=%s fbo=%dx%d fuseIdx=%d wedgeIdx=%d",
+                        GLES20.glGetString(GLES20.GL_RENDERER),
+                        GLES20.glGetString(GLES20.GL_VERSION),
+                        FBO_SIZE, FBO_SIZE, mesh.fuse.indexCount, mesh.wedge.indexCount));
+            }
+            if (callbacks != null) {
+                callbacks.onSurfaceTextureReady(st);
+            }
+        } catch (Throwable t) {
+            if (session != null) {
+                session.addEvent("vav_gl_init_err: " + t);
+            }
+            if (callbacks != null) {
+                callbacks.onGlError("vav_gl_init_err: " + t);
+            }
+        }
+    }
+
+    @Override
+    public void onSurfaceChanged(GL10 gl, int width, int height) {
+        if (width > 0) viewW = width;
+        if (height > 0) viewH = height;
+    }
+
+    @Override
+    public void onDrawFrame(GL10 gl) {
+        SurfaceTexture st = this.surfaceTexture;
+        if (st == null) return;
+
+        if (resetPending) {
+            resetPending = false;
+            lastMinCx = Integer.MIN_VALUE;
+            hasFusedOnce = false;
+        }
+
+        if (hasNewFrame) {
+            hasNewFrame = false;
+            try {
+                st.updateTexImage();
+                st.getTransformMatrix(texMat);
+                hasEverReceivedFrame = true;
+            } catch (Throwable ignored) {
+                return;
+            }
+
+            long nowMs = SystemClock.uptimeMillis();
+            frameCount++;
+            fpsWindowFrames++;
+            long dtFps = nowMs - fpsWindowStartMs;
+            if (dtFps >= 1000L) {
+                measuredFps = (fpsWindowFrames * 1000.0f) / dtFps;
+                fpsWindowFrames = 0;
+                fpsWindowStartMs = nowMs;
+            }
+
+            int latencyMs = session != null ? session.config().cameraLatencyMs : 120;
+            odometry.poseAt(nowMs - latencyMs, poseBuf);
+
+            boolean doFuse = false;
+            if (!hasFusedOnce) {
+                doFuse = true;
+            } else {
+                double dMove = Math.hypot(poseBuf.x - lastFusedX, poseBuf.y - lastFusedY);
+                double dYawDeg = Math.abs(Math.toDegrees(poseBuf.psi - lastFusedPsi));
+                if (dMove >= 0.03 || dYawDeg >= 0.6) {
+                    doFuse = true;
+                }
+            }
+            if (doFuse) {
+                updateWorldFbo(poseBuf);
+                hasFusedOnce = true;
+                lastFusedX = poseBuf.x;
+                lastFusedY = poseBuf.y;
+                lastFusedPsi = poseBuf.psi;
+                fusedKeyframes++;
+            }
+
+            if (session != null) {
+                session.onLiveGlFrame(frameCount, fusedKeyframes, measuredFps);
+            }
+        } else {
+            long nowMs = SystemClock.uptimeMillis();
+            int latencyMs = session != null ? session.config().cameraLatencyMs : 120;
+            odometry.poseAt(nowMs - latencyMs, poseBuf);
+        }
+
+        if (!hasEverReceivedFrame) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+            GLES20.glViewport(0, 0, viewW, viewH);
+            GLES20.glClearColor(0.06f, 0.08f, 0.11f, 1.0f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            return;
+        }
+
+        renderSplitDisplay(poseBuf);
+
+        if (!sanityChecked && frameCount >= 5L) {
+            sanityChecked = true;
+            checkFrameSanity();
+        }
+    }
+
+    private static float wrapCoord(double v) {
+        return (float) (v - Math.floor(v / WORLD_SIZE_M) * WORLD_SIZE_M);
+    }
+
+    private void updateWorldFbo(OdometryTracker.Pose pose) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboWorldId);
+        GLES20.glViewport(0, 0, FBO_SIZE, FBO_SIZE);
+
+        double cs = Math.cos(pose.psi);
+        double sn = Math.sin(pose.psi);
+        // Center active toroidal guard band near vehicle center (+0.70m) so all 4 VAV corners stay < 6.02m < ACTIVE_HALF_M
+        double carCx = pose.x + 0.70 * cs;
+        double carCy = pose.y + 0.70 * sn;
+        int minCx = (int) Math.floor((carCx - ACTIVE_HALF_M) / CELL_M);
+        int maxCx = (int) Math.floor((carCx + ACTIVE_HALF_M) / CELL_M);
+        int minCy = (int) Math.floor((carCy - ACTIVE_HALF_M) / CELL_M);
+        int maxCy = (int) Math.floor((carCy + ACTIVE_HALF_M) / CELL_M);
+
+        GLES20.glDisable(GLES20.GL_BLEND);
+        if (lastMinCx == Integer.MIN_VALUE
+                || Math.abs(minCx - lastMinCx) >= 32
+                || Math.abs(minCy - lastMinCy) >= 32) {
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+            GLES20.glClearColor(0f, 0f, 0f, 0f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        } else {
+            GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
+            GLES20.glClearColor(0f, 0f, 0f, 0f);
+            if (maxCx > lastMaxCx) {
+                for (int cx = Math.max(lastMaxCx + 1, minCx); cx <= maxCx; cx++) {
+                    GLES20.glScissor((cx & 63) * CELL_PX, 0, CELL_PX, FBO_SIZE);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                }
+            }
+            if (minCx < lastMinCx) {
+                for (int cx = minCx; cx <= Math.min(lastMinCx - 1, maxCx); cx++) {
+                    GLES20.glScissor((cx & 63) * CELL_PX, 0, CELL_PX, FBO_SIZE);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                }
+            }
+            if (maxCy > lastMaxCy) {
+                for (int cy = Math.max(lastMaxCy + 1, minCy); cy <= maxCy; cy++) {
+                    GLES20.glScissor(0, (cy & 63) * CELL_PX, FBO_SIZE, CELL_PX);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                }
+            }
+            if (minCy < lastMinCy) {
+                for (int cy = minCy; cy <= Math.min(lastMinCy - 1, maxCy); cy++) {
+                    GLES20.glScissor(0, (cy & 63) * CELL_PX, FBO_SIZE, CELL_PX);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                }
+            }
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+        }
+        lastMinCx = minCx;
+        lastMaxCx = maxCx;
+        lastMinCy = minCy;
+        lastMaxCy = maxCy;
+
+        float baseX = wrapCoord(pose.x);
+        float baseY = wrapCoord(pose.y);
+        float minWx = Float.MAX_VALUE;
+        float maxWx = -Float.MAX_VALUE;
+        float minWy = Float.MAX_VALUE;
+        float maxWy = -Float.MAX_VALUE;
+        for (int i = 0; i < 4; i++) {
+            float xv = cornerXv[i];
+            float yv = cornerYv[i];
+            float wx = baseX + (float) (cs * xv - sn * yv);
+            float wy = baseY + (float) (sn * xv + cs * yv);
+            if (wx < minWx) minWx = wx;
+            if (wx > maxWx) maxWx = wx;
+            if (wy < minWy) minWy = wy;
+            if (wy > maxWy) maxWy = wy;
+        }
+
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFuncSeparate(
+                GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA,
+                GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+
+        GLES20.glUseProgram(progFuse);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
+        GLES20.glUniform1i(fuseUSCam, 0);
+        GLES20.glUniformMatrix4fv(fuseUTexMat, 1, false, texMat, 0);
+        GLES20.glUniform4f(fuseUPoseBase, baseX, baseY, (float) cs, (float) sn);
+        GLES20.glUniform1f(fuseUWorldSize, WORLD_SIZE_M);
+
+        float dxN = 5.0f / VavCalibration.IMG_W;
+        float dyN = 5.0f / VavCalibration.IMG_H;
+        GLES20.glUniform4f(fuseUSteps,
+                texMat[0] * dxN, texMat[1] * dxN,
+                texMat[4] * dyN, texMat[5] * dyN);
+
+        int stride = VavMesh.FUSE_FLOATS_PER_VERT * 4;
+        fuseVertBuf.position(0);
+        GLES20.glEnableVertexAttribArray(fuseAVeh);
+        GLES20.glVertexAttribPointer(fuseAVeh, 2, GLES20.GL_FLOAT, false, stride, fuseVertBuf);
+        fuseVertBuf.position(2);
+        GLES20.glEnableVertexAttribArray(fuseACamUv);
+        GLES20.glVertexAttribPointer(fuseACamUv, 2, GLES20.GL_FLOAT, false, stride, fuseVertBuf);
+        fuseVertBuf.position(4);
+        GLES20.glEnableVertexAttribArray(fuseAMeta);
+        GLES20.glVertexAttribPointer(fuseAMeta, 2, GLES20.GL_FLOAT, false, stride, fuseVertBuf);
+
+        int tx0 = (int) Math.floor(minWx / WORLD_SIZE_M);
+        int tx1 = (int) Math.floor(maxWx / WORLD_SIZE_M);
+        int ty0 = (int) Math.floor(minWy / WORLD_SIZE_M);
+        int ty1 = (int) Math.floor(maxWy / WORLD_SIZE_M);
+        fuseIdxBuf.position(0);
+        for (int tx = tx0; tx <= tx1; tx++) {
+            for (int ty = ty0; ty <= ty1; ty++) {
+                GLES20.glUniform2f(fuseUTileOff, (float) tx, (float) ty);
+                GLES20.glDrawElements(GLES20.GL_TRIANGLES, mesh.fuse.indexCount, GLES20.GL_UNSIGNED_SHORT, fuseIdxBuf);
+            }
+        }
+        GLES20.glDisable(GLES20.GL_BLEND);
+    }
+
+    private void renderSplitDisplay(OdometryTracker.Pose pose) {
+        int vavW = Math.min(640, Math.max(360, viewW / 3));
+        if (viewW == 1780 || viewW == 1920) {
+            vavW = 640;
+        }
+        int liveW = viewW - vavW;
+        ensureBadgeQuads(liveW, vavW);
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glDisable(GLES20.GL_BLEND);
+
+        // 1) Left pane: live rear camera
+        GLES20.glViewport(0, 0, liveW, viewH);
+        GLES20.glUseProgram(progLive);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
+        GLES20.glUniform1i(liveUSCam, 0);
+        GLES20.glUniformMatrix4fv(liveUMat, 1, false, texMat, 0);
+        float cropSpan = Math.min(1.0f, (float) liveW / VavCalibration.IMG_W);
+        GLES20.glUniform1f(liveUCrop, cropSpan);
+        drawFullQuad(liveAPos, liveATex);
+
+        boolean showHud = session != null && session.config().showHudBadge;
+        if (showHud) {
+            maybeUpdateHudTexture();
+            GLES20.glEnable(GLES20.GL_BLEND);
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+            drawSpriteQuad(texHudId, hudQuadBuf);
+            GLES20.glDisable(GLES20.GL_BLEND);
+        }
+
+        // 2) Right pane: ego-centric Virtual Around View background + floor
+        GLES20.glViewport(liveW, 0, vavW, viewH);
+        GLES20.glUseProgram(progVavBg);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texWorldId);
+        GLES20.glUniform1i(bgUSWorld, 0);
+        GLES20.glUniform4f(bgUPoseBase,
+                wrapCoord(pose.x), wrapCoord(pose.y),
+                (float) Math.cos(pose.psi), (float) Math.sin(pose.psi));
+        GLES20.glUniform1f(bgUWorldSize, WORLD_SIZE_M);
+        drawFullQuad(bgAPos, bgATex);
+
+        // 2b) 1 m ego-centric reference grid
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        drawGridLines();
+
+        // 2c) Optional live rear floor wedge over ~26k pixels behind bumper
+        boolean liveWedge = session == null || session.config().liveRearWedge;
+        if (liveWedge && mesh.wedge.indexCount > 0) {
+            drawRearWedge();
+        }
+
+        // 3) Dynamic Ackermann wheel-path arcs
+        drawAckermannArcs(pose);
+
+        // 4) Soft car shadow + OEM Niro EV top-down sprite
+        drawSpriteQuad(texShadowId, shadowQuadBuf);
+        drawSpriteQuad(texCarId, spriteQuadBuf);
+
+        // 5) Bottom-right 1.0 m scale bar + optional title pill
+        drawScaleBar(vavW);
+        if (showHud) {
+            drawSpriteQuad(texTitleId, titleQuadBuf);
+        }
+        GLES20.glDisable(GLES20.GL_BLEND);
+
+        // 6) Thin crisp 2px vertical divider between live rear camera and VAV pane
+        GLES20.glViewport(liveW - 1, 0, 2, viewH);
+        GLES20.glClearColor(0.25f, 0.31f, 0.40f, 1.0f);
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
+        GLES20.glScissor(liveW - 1, 0, 2, viewH);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+    }
+
+    private void drawFullQuad(int aPosLoc, int aTexLoc) {
+        fullQuadBuf.position(0);
+        GLES20.glEnableVertexAttribArray(aPosLoc);
+        GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, 16, fullQuadBuf);
+        fullQuadBuf.position(2);
+        GLES20.glEnableVertexAttribArray(aTexLoc);
+        GLES20.glVertexAttribPointer(aTexLoc, 2, GLES20.GL_FLOAT, false, 16, fullQuadBuf);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    private void drawGridLines() {
+        GLES20.glUseProgram(progColor);
+        GLES20.glUniform4f(colUColor, 0.24f, 0.32f, 0.42f, 0.30f);
+        GLES20.glLineWidth(1.5f);
+        gridBuf.position(0);
+        GLES20.glEnableVertexAttribArray(colAPos);
+        GLES20.glVertexAttribPointer(colAPos, 2, GLES20.GL_FLOAT, false, 0, gridBuf);
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, mesh.gridVertexCount);
+    }
+
+    private void drawRearWedge() {
+        GLES20.glUseProgram(progWedge);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
+        GLES20.glUniform1i(wdgUSCam, 0);
+        GLES20.glUniformMatrix4fv(wdgUTexMat, 1, false, texMat, 0);
+
+        int stride = VavMesh.WEDGE_FLOATS_PER_VERT * 4;
+        wedgeVertBuf.position(0);
+        GLES20.glEnableVertexAttribArray(wdgAPos);
+        GLES20.glVertexAttribPointer(wdgAPos, 2, GLES20.GL_FLOAT, false, stride, wedgeVertBuf);
+        wedgeVertBuf.position(2);
+        GLES20.glEnableVertexAttribArray(wdgACamUv);
+        GLES20.glVertexAttribPointer(wdgACamUv, 2, GLES20.GL_FLOAT, false, stride, wedgeVertBuf);
+        wedgeVertBuf.position(4);
+        GLES20.glEnableVertexAttribArray(wdgAAlpha);
+        GLES20.glVertexAttribPointer(wdgAAlpha, 1, GLES20.GL_FLOAT, false, stride, wedgeVertBuf);
+
+        wedgeIdxBuf.position(0);
+        GLES20.glDrawElements(GLES20.GL_TRIANGLES, mesh.wedge.indexCount, GLES20.GL_UNSIGNED_SHORT, wedgeIdxBuf);
+    }
+
+    private void drawSpriteQuad(int texId, FloatBuffer buf) {
+        GLES20.glUseProgram(progSprite);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId);
+        GLES20.glUniform1i(sprUSTex, 0);
+
+        buf.position(0);
+        GLES20.glEnableVertexAttribArray(sprAPos);
+        GLES20.glVertexAttribPointer(sprAPos, 2, GLES20.GL_FLOAT, false, 16, buf);
+        buf.position(2);
+        GLES20.glEnableVertexAttribArray(sprATex);
+        GLES20.glVertexAttribPointer(sprATex, 2, GLES20.GL_FLOAT, false, 16, buf);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    private void drawAckermannArcs(OdometryTracker.Pose pose) {
+        int gear = pose.gear;
+        if (gear != 5 && gear != 7) return;
+
+        double dir = (gear == 5) ? 1.0 : -1.0;
+        double baseX = (gear == 5)
+                ? (VavCalibration.WHEELBASE_M + 0.05)
+                : (-VavCalibration.REAR_OVERHANG_M - 0.05);
+        double halfTrack = VavCalibration.TRACK_M * 0.5;
+        double delta = Math.toRadians(pose.sasDeg / VavCalibration.STEER_RATIO);
+
+        GLES20.glUseProgram(progColor);
+        if (gear == 5) {
+            GLES20.glUniform4f(colUColor, 0.25f, 0.83f, 1.0f, 0.78f);
+        } else {
+            GLES20.glUniform4f(colUColor, 1.0f, 0.77f, 0.22f, 0.82f);
+        }
+        GLES20.glLineWidth(3.0f);
+
+        int steps = 20;
+        for (int side = 0; side < 2; side++) {
+            double yOff = (side == 0) ? halfTrack : -halfTrack;
+            for (int k = 0; k < steps; k++) {
+                double s = (2.0 * k) / (steps - 1);
+                double xv, yv;
+                if (Math.abs(delta) < 1e-3) {
+                    xv = baseX + dir * s;
+                    yv = yOff;
+                } else {
+                    double rCenter = VavCalibration.WHEELBASE_M / Math.tan(delta);
+                    double th = dir * (s / rCenter);
+                    double dx = baseX;
+                    double dy = yOff - rCenter;
+                    xv = dx * Math.cos(th) - dy * Math.sin(th);
+                    yv = rCenter + dx * Math.sin(th) + dy * Math.cos(th);
+                }
+                float ndcX = (float) (-yv / VAV_Y_HALF);
+                float ndcY = 2.0f * (float) ((xv - VAV_X_MIN) / (VAV_X_MAX - VAV_X_MIN)) - 1.0f;
+                arcVerts[k * 2] = ndcX;
+                arcVerts[k * 2 + 1] = ndcY;
+            }
+            arcBuf.position(0);
+            arcBuf.put(arcVerts, 0, steps * 2).position(0);
+            GLES20.glEnableVertexAttribArray(colAPos);
+            GLES20.glVertexAttribPointer(colAPos, 2, GLES20.GL_FLOAT, false, 0, arcBuf);
+            GLES20.glDrawArrays(GLES20.GL_LINES, 0, steps);
+        }
+    }
+
+    private void drawScaleBar(int vavW) {
+        float x1 = 1.0f - (24.0f / (vavW * 0.5f));
+        float x0 = x1 - (2.0f / (VAV_Y_HALF * 2.0f));
+        float y = -1.0f + (24.0f / (viewH * 0.5f));
+        float tick = 6.0f / (viewH * 0.5f);
+
+        float[] bar = {
+                x0, y + tick, x0, y,
+                x0, y,        x1, y,
+                x1, y,        x1, y + tick
+        };
+        arcBuf.position(0);
+        arcBuf.put(bar).position(0);
+        GLES20.glUseProgram(progColor);
+        GLES20.glUniform4f(colUColor, 0.86f, 0.90f, 0.96f, 0.85f);
+        GLES20.glLineWidth(2.0f);
+        GLES20.glEnableVertexAttribArray(colAPos);
+        GLES20.glVertexAttribPointer(colAPos, 2, GLES20.GL_FLOAT, false, 0, arcBuf);
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 6);
+    }
+
+    private void ensureBadgeQuads(int liveW, int vavW) {
+        if (cachedHudLiveW == liveW && cachedTitleVavW == vavW && cachedLayoutViewH == viewH) {
+            return;
+        }
+        cachedHudLiveW = liveW;
+        cachedTitleVavW = vavW;
+        cachedLayoutViewH = viewH;
+
+        fillTopLeftQuad(hudQuadVerts, liveW, viewH, 14f, 14f, HUD_BMP_W, HUD_BMP_H);
+        hudQuadBuf.position(0);
+        hudQuadBuf.put(hudQuadVerts).position(0);
+
+        fillTopLeftQuad(titleQuadVerts, vavW, viewH, 14f, 14f, TITLE_BMP_W, TITLE_BMP_H);
+        titleQuadBuf.position(0);
+        titleQuadBuf.put(titleQuadVerts).position(0);
+    }
+
+    private static void fillTopLeftQuad(float[] dst, int vpW, int vpH, float x, float y, float w, float h) {
+        float x0 = -1.0f + 2.0f * (x / vpW);
+        float x1 = -1.0f + 2.0f * ((x + w) / vpW);
+        float yTop = 1.0f - 2.0f * (y / vpH);
+        float yBot = 1.0f - 2.0f * ((y + h) / vpH);
+
+        dst[0] = x0; dst[1]  = yBot; dst[2]  = 0f; dst[3]  = 1f;
+        dst[4] = x1; dst[5]  = yBot; dst[6]  = 1f; dst[7]  = 1f;
+        dst[8] = x0; dst[9]  = yTop; dst[10] = 0f; dst[11] = 0f;
+        dst[12] = x1; dst[13] = yTop; dst[14] = 1f; dst[15] = 0f;
+    }
+
+    private void maybeUpdateHudTexture() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastHudUploadMs < 250L && lastHudUploadMs > 0L) {
+            return;
+        }
+        String text = session != null ? session.hudLine() : "VAV v0.5";
+        if (text.equals(lastHudText) && lastHudUploadMs > 0L) {
+            return;
+        }
+        lastHudText = text;
+        lastHudUploadMs = now;
+
+        hudBmp.eraseColor(Color.TRANSPARENT);
+        float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(text) + 24f);
+        hudCanvas.drawRoundRect(new RectF(0f, 0f, tw, HUD_BMP_H), 6f, 6f, hudBgPaint);
+        hudCanvas.drawText(text, 12f, HUD_BMP_H - 11f, hudTextPaint);
+
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texHudId);
+        GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, hudBmp);
+    }
+
+    private void checkFrameSanity() {
+        try {
+            int cx = Math.max(0, (viewW - 640) / 2 - 2);
+            int cy = Math.max(0, viewH / 2 - 2);
+            sanityBuf.position(0);
+            GLES20.glReadPixels(cx, cy, 4, 4, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, sanityBuf);
+            sanityBuf.position(0);
+            long sum = 0L;
+            int maxRgb = 0;
+            for (int i = 0; i < 16; i++) {
+                int r = sanityBuf.get() & 0xFF;
+                int g = sanityBuf.get() & 0xFF;
+                int b = sanityBuf.get() & 0xFF;
+                sanityBuf.get();
+                sum += r + g + b;
+                if (r > maxRgb) maxRgb = r;
+                if (g > maxRgb) maxRgb = g;
+                if (b > maxRgb) maxRgb = b;
+            }
+            double meanLuma = sum / (16.0 * 3.0);
+            if (session != null) {
+                session.addEvent(String.format(Locale.US, "vav_gl_frame5_luma=%.1f max=%d", meanLuma, maxRgb));
+            }
+            if (maxRgb == 0 && callbacks != null) {
+                callbacks.onBlackFrameDetected();
+            }
+        } catch (Throwable t) {
+            if (session != null) {
+                session.addEvent("vav_gl_sanity_err: " + t);
+            }
+        }
+    }
+
+    private void compilePrograms() {
+        progLive = buildProgram("LIVE", VS_LIVE, FS_LIVE);
+        liveAPos = GLES20.glGetAttribLocation(progLive, "aPos");
+        liveATex = GLES20.glGetAttribLocation(progLive, "aTex");
+        liveUMat = GLES20.glGetUniformLocation(progLive, "uTexMatrix");
+        liveUCrop = GLES20.glGetUniformLocation(progLive, "uCropSpan");
+        liveUSCam = GLES20.glGetUniformLocation(progLive, "sCam");
+
+        progFuse = buildProgram("FUSE", VS_FUSE, FS_FUSE);
+        fuseAVeh = GLES20.glGetAttribLocation(progFuse, "aVehPos");
+        fuseACamUv = GLES20.glGetAttribLocation(progFuse, "aCamUv");
+        fuseAMeta = GLES20.glGetAttribLocation(progFuse, "aMeta");
+        fuseUPoseBase = GLES20.glGetUniformLocation(progFuse, "uPoseBase");
+        fuseUWorldSize = GLES20.glGetUniformLocation(progFuse, "uWorldSize");
+        fuseUTileOff = GLES20.glGetUniformLocation(progFuse, "uTileOffset");
+        fuseUTexMat = GLES20.glGetUniformLocation(progFuse, "uTexMatrix");
+        fuseUSCam = GLES20.glGetUniformLocation(progFuse, "sCam");
+        fuseUSteps = GLES20.glGetUniformLocation(progFuse, "uSteps");
+
+        progVavBg = buildProgram("VAVBG", VS_VAV_BG, FS_VAV_BG);
+        bgAPos = GLES20.glGetAttribLocation(progVavBg, "aPos");
+        bgATex = GLES20.glGetAttribLocation(progVavBg, "aTex");
+        bgUPoseBase = GLES20.glGetUniformLocation(progVavBg, "uPoseBase");
+        bgUWorldSize = GLES20.glGetUniformLocation(progVavBg, "uWorldSize");
+        bgUSWorld = GLES20.glGetUniformLocation(progVavBg, "sWorld");
+
+        progWedge = buildProgram("WEDGE", VS_WEDGE, FS_WEDGE);
+        wdgAPos = GLES20.glGetAttribLocation(progWedge, "aPos");
+        wdgACamUv = GLES20.glGetAttribLocation(progWedge, "aCamUv");
+        wdgAAlpha = GLES20.glGetAttribLocation(progWedge, "aAlpha");
+        wdgUTexMat = GLES20.glGetUniformLocation(progWedge, "uTexMatrix");
+        wdgUSCam = GLES20.glGetUniformLocation(progWedge, "sCam");
+
+        progSprite = buildProgram("SPRITE", VS_SPRITE, FS_SPRITE);
+        sprAPos = GLES20.glGetAttribLocation(progSprite, "aPos");
+        sprATex = GLES20.glGetAttribLocation(progSprite, "aTex");
+        sprUSTex = GLES20.glGetUniformLocation(progSprite, "sTex");
+
+        progColor = buildProgram("COLOR", VS_COLOR, FS_COLOR);
+        colAPos = GLES20.glGetAttribLocation(progColor, "aPos");
+        colUColor = GLES20.glGetUniformLocation(progColor, "uColor");
+    }
+
+    private int buildProgram(String tag, String vs, String fs) {
+        int v = compileShader(tag + "_VS", GLES20.GL_VERTEX_SHADER, vs);
+        int f = compileShader(tag + "_FS", GLES20.GL_FRAGMENT_SHADER, fs);
+        int p = GLES20.glCreateProgram();
+        GLES20.glAttachShader(p, v);
+        GLES20.glAttachShader(p, f);
+        GLES20.glLinkProgram(p);
+        int[] link = new int[1];
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, link, 0);
+        if (link[0] == 0) {
+            String log = GLES20.glGetProgramInfoLog(p);
+            throw new IllegalStateException("Program link failed (" + tag + "): " + log);
+        }
+        return p;
+    }
+
+    private int compileShader(String tag, int type, String src) {
+        int s = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(s, src);
+        GLES20.glCompileShader(s);
+        int[] comp = new int[1];
+        GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, comp, 0);
+        if (comp[0] == 0) {
+            String log = GLES20.glGetShaderInfoLog(s);
+            throw new IllegalStateException("Shader compile failed (" + tag + "): " + log);
+        }
+        return s;
+    }
+
+    private void createOesTexture() {
+        int[] t = new int[1];
+        GLES20.glGenTextures(1, t, 0);
+        oesTexId = t[0];
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+    }
+
+    private void createWorldFbo() {
+        int[] ft = new int[1];
+        GLES20.glGenTextures(1, ft, 0);
+        texWorldId = ft[0];
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texWorldId);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, FBO_SIZE, FBO_SIZE, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+
+        int[] fb = new int[1];
+        GLES20.glGenFramebuffers(1, fb, 0);
+        fboWorldId = fb[0];
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboWorldId);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, texWorldId, 0);
+        int status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+        if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            throw new IllegalStateException("World FBO incomplete: 0x" + Integer.toHexString(status));
+        }
+        GLES20.glClearColor(0f, 0f, 0f, 0f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+    }
+
+    private void createCarAndBadgeTextures() {
+        ensureStaticAssets(ctx);
+        synchronized (ASSET_LOCK) {
+            texCarId = uploadBitmapTexture(cachedCarBmp);
+            texShadowId = uploadBitmapTexture(cachedShadowBmp);
+            texTitleId = uploadBitmapTexture(cachedTitleBmp);
+        }
+        if (session != null) {
+            session.addEvent("vav_car_sprite=" + (cachedIsOemCar ? "oem" : "procedural"));
+        }
+
+        hudBmp = Bitmap.createBitmap(HUD_BMP_W, HUD_BMP_H, Bitmap.Config.ARGB_8888);
+        hudCanvas = new Canvas(hudBmp);
+        hudBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        hudBgPaint.setColor(0xB40E121A);
+        hudTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        hudTextPaint.setColor(0xFF4ADE80);
+        hudTextPaint.setTextSize(18f);
+        hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+
+        String initial = session != null ? session.hudLine() : "VAV v0.5";
+        lastHudText = initial;
+        hudBmp.eraseColor(Color.TRANSPARENT);
+        float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);
+        hudCanvas.drawRoundRect(new RectF(0f, 0f, tw, HUD_BMP_H), 6f, 6f, hudBgPaint);
+        hudCanvas.drawText(initial, 12f, HUD_BMP_H - 11f, hudTextPaint);
+        texHudId = uploadBitmapTexture(hudBmp);
+        lastHudUploadMs = SystemClock.uptimeMillis();
+    }
+
+    private static Bitmap buildTitleBadgeBitmap() {
+        Bitmap bmp = Bitmap.createBitmap(TITLE_BMP_W, TITLE_BMP_H, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(0xB40E121A);
+        Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tp.setColor(0xFFEBF2FC);
+        tp.setTextSize(17f);
+        tp.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        c.drawRoundRect(new RectF(0f, 0f, TITLE_BMP_W, TITLE_BMP_H), 6f, 6f, bg);
+        c.drawText("VIRTUAL AROUND VIEW", 12f, TITLE_BMP_H - 11f, tp);
+        return bmp;
+    }
+
+    private static Bitmap loadOemCarBitmap(Context context) {
+        try {
+            int resId = context.getResources().getIdentifier("cam_pdw_car", "drawable", context.getPackageName());
+            if (resId == 0) return null;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inScaled = false;
+            Bitmap raw = BitmapFactory.decodeResource(context.getResources(), resId, opts);
+            if (raw == null) return null;
+            int w = raw.getWidth();
+            int h = raw.getHeight();
+            int[] px = new int[w * h];
+            raw.getPixels(px, 0, w, 0, 0, w, h);
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++) {
+                int rowOff = y * w;
+                for (int x = 0; x < w; x++) {
+                    if (((px[rowOff + x] >>> 24) & 0xFF) >= 20) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            if (maxX < minX || maxY < minY) {
+                raw.recycle();
+                return null;
+            }
+            Bitmap cropped = Bitmap.createBitmap(raw, minX, minY, (maxX - minX) + 1, (maxY - minY) + 1);
+            if (cropped != raw) raw.recycle();
+            Bitmap scaled = Bitmap.createScaledBitmap(cropped, 256, 512, true);
+            if (scaled != cropped) cropped.recycle();
+            return scaled;
+        } catch (Throwable t) {
+            RearCameraHooks.logBoot("VavGlRenderer loadOemCar err: " + t);
+            return null;
+        }
+    }
+
+    private static Bitmap buildProceduralCarBitmap() {
+        Bitmap bmp = Bitmap.createBitmap(256, 512, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.argb(248, 52, 60, 74));
+        c.drawRoundRect(new RectF(16f, 6f, 240f, 506f), 36f, 36f, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(4f);
+        p.setColor(Color.argb(255, 190, 204, 222));
+        c.drawRoundRect(new RectF(16f, 6f, 240f, 506f), 36f, 36f, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(Color.argb(255, 24, 30, 40));
+        c.drawRoundRect(new RectF(36f, 118f, 220f, 200f), 14f, 14f, p);
+        p.setColor(Color.argb(255, 72, 82, 96));
+        c.drawRoundRect(new RectF(40f, 206f, 216f, 408f), 14f, 14f, p);
+        p.setColor(Color.argb(255, 24, 30, 40));
+        c.drawRoundRect(new RectF(44f, 414f, 212f, 466f), 12f, 12f, p);
+        return bmp;
+    }
+
+    private static Bitmap buildShadowBitmap(Bitmap carBmp) {
+        int w = carBmp.getWidth();
+        int h = carBmp.getHeight();
+        int[] src = new int[w * h];
+        carBmp.getPixels(src, 0, w, 0, 0, w, h);
+        for (int i = 0; i < src.length; i++) {
+            int a = (src[i] >>> 24) & 0xFF;
+            int sa = (int) (a * 0.45f);
+            src[i] = (sa << 24);
+        }
+        Bitmap sh = Bitmap.createBitmap(src, w, h, Bitmap.Config.ARGB_8888);
+        Bitmap tiny = Bitmap.createScaledBitmap(sh, 64, 128, true);
+        Bitmap soft = Bitmap.createScaledBitmap(tiny, 128, 256, true);
+        sh.recycle();
+        tiny.recycle();
+        return soft;
+    }
+
+    private static int uploadBitmapTexture(Bitmap bmp) {
+        int[] t = new int[1];
+        GLES20.glGenTextures(1, t, 0);
+        int id = t[0];
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+        return id;
+    }
+
+    private static FloatBuffer makeFloatBuffer(float[] data) {
+        FloatBuffer fb = ByteBuffer.allocateDirect(data.length * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        fb.put(data).position(0);
+        return fb;
+    }
+
+    private static ShortBuffer makeShortBuffer(short[] data) {
+        ShortBuffer sb = ByteBuffer.allocateDirect(data.length * 2)
+                .order(ByteOrder.nativeOrder()).asShortBuffer();
+        sb.put(data).position(0);
+        return sb;
+    }
+}

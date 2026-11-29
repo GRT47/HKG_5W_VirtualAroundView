@@ -1,0 +1,133 @@
+package dev.hkgvav.probe;
+
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
+import android.os.SystemClock;
+import java.io.IOException;
+import java.io.InputStream;
+
+/**
+ * Read-only client for the head unit's abstract socket "hscan_mux".
+ * Runs on a dedicated daemon thread and never blocks the caller.
+ */
+public final class HscanTelemetry implements Runnable {
+    public static final String SOCKET = "hscan_mux";
+
+    public interface RawTap {
+        void onChunk(byte[] buf, int off, int len, long tMs);
+    }
+
+    private final HscanFramer framer;
+    private final CanSignals signals;
+    private final Object lock = new Object();
+    private volatile RawTap rawTap;
+    private volatile boolean stop;
+    private volatile boolean connected;
+    private volatile long connects;
+    private volatile long bytesRead;
+    private volatile long lastDataMs;
+    private volatile String lastError = "";
+    private Thread thread;
+
+    public HscanTelemetry(CanSignals signals) {
+        this.signals = signals;
+        this.framer = new HscanFramer(signals);
+    }
+
+    public void setRawTap(RawTap tap) {
+        this.rawTap = tap;
+    }
+
+    public synchronized void start() {
+        if (thread != null) return;
+        stop = false;
+        thread = new Thread(this, "vav-hscan");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    public synchronized void stop() {
+        stop = true;
+        rawTap = null;
+        if (thread != null) {
+            thread.interrupt();
+            thread = null;
+        }
+    }
+
+    public boolean isConnected() {
+        return connected;
+    }
+
+    public long connects() {
+        return connects;
+    }
+
+    public long bytesRead() {
+        return bytesRead;
+    }
+
+    public String lastError() {
+        return lastError;
+    }
+
+    public HscanFramer framer() {
+        return framer;
+    }
+
+    @Override
+    public void run() {
+        byte[] buf = new byte[4096];
+        long backoffMs = 500;
+        while (!stop) {
+            LocalSocket sock = new LocalSocket();
+            try {
+                sock.connect(new LocalSocketAddress(SOCKET, LocalSocketAddress.Namespace.ABSTRACT));
+                sock.setSoTimeout(3000);
+                connected = true;
+                connects++;
+                backoffMs = 500;
+                lastDataMs = SystemClock.uptimeMillis();
+                synchronized (lock) {
+                    framer.reset();
+                }
+                InputStream in = sock.getInputStream();
+                while (!stop) {
+                    int n;
+                    try {
+                        n = in.read(buf);
+                    } catch (IOException timeout) {
+                        if (SystemClock.uptimeMillis() - lastDataMs > 10000) {
+                            throw timeout;
+                        }
+                        continue;
+                    }
+                    if (n < 0) {
+                        throw new IOException("hscan_mux EOF");
+                    }
+                    long t = SystemClock.uptimeMillis();
+                    bytesRead += n;
+                    lastDataMs = t;
+                    RawTap tap = rawTap;
+                    if (tap != null) {
+                        tap.onChunk(buf, 0, n, t);
+                    }
+                    synchronized (lock) {
+                        framer.feed(buf, 0, n, t);
+                    }
+                }
+            } catch (Throwable e) {
+                lastError = String.valueOf(e.getMessage());
+            } finally {
+                connected = false;
+                try {
+                    sock.close();
+                } catch (IOException ignored) {
+                }
+            }
+            if (stop) break;
+            SystemClock.sleep(backoffMs);
+            backoffMs = Math.min(backoffMs * 2, 5000);
+        }
+    }
+}

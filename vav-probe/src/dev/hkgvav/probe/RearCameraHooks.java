@@ -1,0 +1,740 @@
+package dev.hkgvav.probe;
+
+import android.content.Context;
+import android.graphics.ImageFormat;
+import android.graphics.SurfaceTexture;
+import android.hardware.RearCamera;
+import android.view.SurfaceHolder;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+import hmgapi.hook.Hooks;
+import hmgapi.hook.LoadedApp;
+import hmgapi.hook.MethodHook;
+import hmgapi.hook.ModContext;
+
+/**
+ * Hooks android.hardware.RearCamera inside com.hkmc.system.app.rearcamera.
+ * Supports:
+ *  - rearcam_id1_gl / rearcam_id2_gl: redirects RearCamera.open() -> open(1/2) + GLES2 SurfaceTexture FBO readback.
+ *  - camera_api_replace / camera_id1_replace: frees RearCamera(0), opens android.hardware.Camera(0/1) + overlay.
+ *  - telemetry_only: stock Direct Display untouched + HSCAN & diagnostics.
+ *  With automatic fallback to stock RearCamera Direct Display on 0-frame or error.
+ */
+public final class RearCameraHooks {
+    private static final long BOOT_LOG_MAX_BYTES = 256L * 1024L;
+    private static final ThreadLocal<Boolean> IN_INTERNAL = new ThreadLocal<Boolean>() {
+        @Override
+        protected Boolean initialValue() {
+            return Boolean.FALSE;
+        }
+    };
+
+    private static volatile ModContext modCtx;
+    private static volatile LoadedApp loadedApp;
+    private static volatile boolean installed;
+
+    private static volatile RearCamera activeCamera;
+    private static volatile RearCamera fallbackRearCam;
+    private static volatile RearCamera id1OpenedCamera;
+    private static volatile int id1OpenedId = -1;
+    private static volatile RearCamera glRearCam;
+    private static volatile boolean replacedByStdCam;
+    private static volatile boolean glOwnedCamera;
+    private static volatile boolean startPreviewHooked;
+
+    private static volatile int lastStockW = 1140;
+    private static volatile int lastStockH = 720;
+    private static volatile int lastOverlayX = 140;
+    private static volatile int lastOverlayY = 0;
+
+    private static volatile ProbeSession activeSession;
+    private static volatile StdCameraBridge stdBridge;
+    private static volatile RearCamId1GlBridge glBridge;
+    private static volatile VavLiveGlBridge vavLiveBridge;
+
+    private RearCameraHooks() {
+    }
+
+    public static synchronized void install(ModContext mod, LoadedApp app) {
+        modCtx = mod;
+        loadedApp = app;
+        if (installed) return;
+        installed = true;
+
+        logBoot("RearCameraHooks.install v0.5.0 in " + app.packageName + " (" + app.processName + ")");
+        SplitScreenGuard.installHooks(app.classLoader);
+        VavGlRenderer.prewarmAsync(app.context);
+        Class<?> rcCls;
+        try {
+            rcCls = Hooks.findClass("android.hardware.RearCamera", app.classLoader);
+        } catch (Throwable t) {
+            logBoot("FATAL: RearCamera class not found: " + t);
+            return;
+        }
+
+        hookOpen(rcCls);
+        hookParameters(rcCls);
+        hookPreviewSurface(rcCls);
+        hookStatusMethods(rcCls);
+        hookStartPreview(rcCls);
+        hookStopAndRelease(rcCls);
+    }
+
+    public static synchronized void onConfigOrEnableChanged(ModContext mod) {
+        modCtx = mod;
+        if (!mod.enabled()) {
+            stopEverything("mod_disabled", false);
+        }
+    }
+
+    private static void hookOpen(Class<?> rcCls) {
+        tryHook(rcCls, "open", new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                VavLiveGlBridge.awaitCameraClosed(1200L);
+                try {
+                    ModContext mod = modCtx;
+                    if (mod == null || !mod.enabled()) return;
+                    String mode = mod.settingString("capture_mode", "rearcam_id1_gl");
+                    int targetId = "rearcam_id1_gl".equals(mode) ? 1
+                            : ("rearcam_id2_gl".equals(mode) ? 2 : -1);
+                    if (targetId > 0) {
+                        IN_INTERNAL.set(Boolean.TRUE);
+                        try {
+                            RearCamera cam1 = RearCamera.open(targetId);
+                            if (cam1 != null) {
+                                id1OpenedCamera = cam1;
+                                id1OpenedId = targetId;
+                                replacedByStdCam = false;
+                                glOwnedCamera = false;
+                                activeCamera = cam1;
+                                logBoot("rearcam_id" + targetId + "_gl: redirected open() -> open(" + targetId + ") " + cam1);
+                                param.setResult(cam1);
+                                return;
+                            }
+                        } catch (Throwable t) {
+                            logBoot("rearcam_id" + targetId + "_gl open(" + targetId + ") failed, using stock open(): " + t);
+                        } finally {
+                            IN_INTERNAL.set(Boolean.FALSE);
+                        }
+                    }
+                    id1OpenedCamera = null;
+                    id1OpenedId = -1;
+                } catch (Throwable t) {
+                    logBoot("open.before err: " + t);
+                }
+            }
+
+            @Override
+            protected void afterHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                try {
+                    Object res = param.getResult();
+                    if (res instanceof RearCamera) {
+                        activeCamera = (RearCamera) res;
+                        replacedByStdCam = false;
+                        glOwnedCamera = false;
+                        if (res != id1OpenedCamera) {
+                            id1OpenedCamera = null;
+                            id1OpenedId = -1;
+                        }
+                        logBoot("RearCamera.open() -> " + res + " gear=" + safeGear() + " type=" + safeCamType());
+                    }
+                } catch (Throwable t) {
+                    logBoot("open.after err: " + t);
+                }
+            }
+        });
+
+        tryHook(rcCls, "open", int.class, new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                VavLiveGlBridge.awaitCameraClosed(1200L);
+            }
+
+            @Override
+            protected void afterHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                try {
+                    Object res = param.getResult();
+                    if (res instanceof RearCamera) {
+                        activeCamera = (RearCamera) res;
+                        logBoot("RearCamera.open(" + param.args[0] + ") -> " + res);
+                    }
+                } catch (Throwable t) {
+                    logBoot("open(int).after err: " + t);
+                }
+            }
+        });
+    }
+
+    private static void hookParameters(Class<?> rcCls) {
+        tryHook(rcCls, "getParameters", new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if (replacedByStdCam && param.thisObject == activeCamera) {
+                    param.setResult(null);
+                }
+            }
+        });
+
+        tryHook(rcCls, "setParameters", RearCamera.Parameters.class, new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if ((replacedByStdCam || glOwnedCamera) && param.thisObject == activeCamera) {
+                    param.setResult(null);
+                }
+            }
+
+            @Override
+            protected void afterHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if ((replacedByStdCam || glOwnedCamera) && param.thisObject == activeCamera) return;
+                try {
+                    RearCamera.Parameters p = (RearCamera.Parameters) param.args[0];
+                    if (p != null) {
+                        RearCamera.Size sz = null;
+                        RearCamera.Size ov = null;
+                        int fmt = -1;
+                        try { sz = p.getPreviewSize(); } catch (Throwable ignored) {}
+                        try { ov = p.getPreviewOverlay(); } catch (Throwable ignored) {}
+                        try { fmt = p.getPreviewFormat(); } catch (Throwable ignored) {}
+                        if (sz != null && sz.width > 0 && sz.height > 0) {
+                            lastStockW = sz.width;
+                            lastStockH = sz.height;
+                        }
+                        if (ov != null && ov.width >= 0 && ov.height >= 0) {
+                            lastOverlayX = ov.width;
+                            lastOverlayY = ov.height;
+                        }
+                        String msg = String.format(Locale.US, "setParameters %dx%d ov=%dx%d fmt=%d",
+                                sz != null ? sz.width : -1, sz != null ? sz.height : -1,
+                                ov != null ? ov.width : -1, ov != null ? ov.height : -1, fmt);
+                        logBoot(msg);
+                        ProbeSession s = activeSession;
+                        if (s != null) s.addEvent(msg);
+                    }
+                } catch (Throwable t) {
+                    logBoot("setParameters err: " + t);
+                }
+            }
+        });
+    }
+
+    private static void hookPreviewSurface(Class<?> rcCls) {
+        tryHook(rcCls, "setPreviewDisplay", SurfaceHolder.class, new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if ((replacedByStdCam || glOwnedCamera) && param.thisObject == activeCamera) {
+                    param.setResult(null);
+                }
+            }
+
+            @Override
+            protected void afterHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if ((replacedByStdCam || glOwnedCamera) && param.thisObject == activeCamera) return;
+                try {
+                    SurfaceHolder h = (SurfaceHolder) param.args[0];
+                    String msg = "setPreviewDisplay holder=" + (h == null ? "null" : String.valueOf(h.getSurfaceFrame()));
+                    logBoot(msg);
+                    ProbeSession s = activeSession;
+                    if (s != null) s.addEvent(msg);
+                    if (!startPreviewHooked && h != null && param.thisObject instanceof RearCamera) {
+                        startModeOnPreview((RearCamera) param.thisObject, "setPreviewDisplay_fallback");
+                    }
+                } catch (Throwable t) {
+                    logBoot("setPreviewDisplay err: " + t);
+                }
+            }
+        });
+
+        tryHook(rcCls, "setPreviewTexture", SurfaceTexture.class, new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if ((replacedByStdCam || glOwnedCamera) && param.thisObject == activeCamera) {
+                    param.setResult(null);
+                }
+            }
+        });
+    }
+
+    private static void hookStatusMethods(Class<?> rcCls) {
+        tryHook(rcCls, "checkVideoSignal", new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if ((replacedByStdCam || glOwnedCamera) && param.thisObject == activeCamera) {
+                    param.setResult(Integer.valueOf(1));
+                }
+            }
+        });
+
+        tryHook(rcCls, "previewEnabled", new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if ((replacedByStdCam || glOwnedCamera) && param.thisObject == activeCamera) {
+                    param.setResult(Boolean.TRUE);
+                }
+            }
+        });
+    }
+
+    private static void hookStartPreview(Class<?> rcCls) {
+        boolean ok = tryHook(rcCls, "startPreview", new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                try {
+                    if (!(param.thisObject instanceof RearCamera)) return;
+                    RearCamera cam = (RearCamera) param.thisObject;
+                    activeCamera = cam;
+                    boolean skipStock = startModeOnPreview(cam, "startPreview.before");
+                    if (skipStock) {
+                        param.setResult(null);
+                    }
+                } catch (Throwable t) {
+                    logBoot("startPreview.before err: " + t);
+                }
+            }
+
+            @Override
+            protected void afterHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                ProbeSession s = activeSession;
+                if (s != null && s.isActive()) {
+                    s.addEvent("startPreview.after replaced=" + replacedByStdCam + " gl=" + glOwnedCamera + " id=" + id1OpenedId);
+                }
+            }
+        });
+        startPreviewHooked = ok;
+        logBoot("hook startPreview ok=" + ok);
+    }
+
+    private static void hookStopAndRelease(Class<?> rcCls) {
+        tryHook(rcCls, "stopPreview", new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if (param.thisObject != activeCamera) return;
+                boolean handled = replacedByStdCam || glOwnedCamera;
+                try {
+                    stopEverything("stopPreview", false);
+                } catch (Throwable t) {
+                    logBoot("stopPreview err: " + t);
+                }
+                if (handled) {
+                    param.setResult(null);
+                }
+            }
+        });
+
+        tryHook(rcCls, "release", new MethodHook() {
+            @Override
+            protected void beforeHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if (param.thisObject != activeCamera) return;
+                boolean handled = replacedByStdCam || glOwnedCamera;
+                try {
+                    stopEverything("release", false);
+                    activeCamera = null;
+                } catch (Throwable t) {
+                    logBoot("release err: " + t);
+                }
+                if (handled) {
+                    param.setResult(null);
+                }
+            }
+        });
+    }
+
+    /**
+     * Returns true if stock RearCamera.startPreview() should be skipped.
+     */
+    private static synchronized boolean startModeOnPreview(RearCamera cam, String trigger) {
+        ModContext mod = modCtx;
+        if (mod == null || !mod.enabled()) {
+            logBoot("skip start (" + trigger + "): mod disabled");
+            return false;
+        }
+
+        // Preserve pending redirected RearCamera(1/2) opened just milliseconds ago in open().
+        boolean keepIdOpen = (cam != null && cam == id1OpenedCamera && id1OpenedId > 0);
+        stopEverything("restart_" + trigger, keepIdOpen);
+
+        Context ctx = loadedApp != null ? loadedApp.context : null;
+        final ProbeSession.Config cfg = readConfig(mod);
+        final boolean liveMode = "vav_live_gl".equals(cfg.captureMode);
+
+        int w = lastStockW > 0 ? lastStockW : 1140;
+        int h = lastStockH > 0 ? lastStockH : 720;
+        if (liveMode) {
+            if ("1280x720".equals(cfg.previewSize)) {
+                w = 1280; h = 720;
+            } else if ("640x480".equals(cfg.previewSize)) {
+                w = 640; h = 480;
+            } else if ("800x480".equals(cfg.previewSize)) {
+                w = 800; h = 480;
+            } else {
+                w = 720; h = 480;
+            }
+        }
+        int fmt = ImageFormat.YUY2;
+        String savedDiag = liveMode ? "" : SystemInspector.collect(ctx, cam);
+
+        final ProbeSession sess;
+        try {
+            sess = new ProbeSession(cfg, ctx, cam, w, h, fmt);
+        } catch (Throwable t) {
+            logBoot("ProbeSession init err: " + t);
+            return false;
+        }
+        if (savedDiag.length() > 0) {
+            sess.setSystemDiagSnapshot(savedDiag);
+        }
+        sess.addEvent("trigger=" + trigger + " idOpened=" + id1OpenedId);
+        activeSession = sess;
+
+        if ("telemetry_only".equals(cfg.captureMode)) {
+            sess.setActiveCallbackKind("telemetry_only");
+            logBoot("session started in telemetry_only: " + sess.sessionDir().getName());
+            return false;
+        }
+
+        if (liveMode) {
+            IN_INTERNAL.set(Boolean.TRUE);
+            try {
+                cam.release();
+                logBoot("released stock RearCamera(0) for VavLiveGl");
+            } catch (Throwable t) {
+                logBoot("stock RearCamera release err: " + t);
+            } finally {
+                IN_INTERNAL.set(Boolean.FALSE);
+            }
+
+            SplitScreenGuard.onVavStart(ctx, sess);
+            VavLiveGlBridge vb = new VavLiveGlBridge();
+            if (vb.start(ctx, sess, cfg, lastOverlayX, lastOverlayY,
+                    new VavLiveGlBridge.FallbackHandler() {
+                        @Override
+                        public void onFallback(String reason) {
+                            restoreStockDirectDisplay(sess, reason);
+                        }
+                    })) {
+                vavLiveBridge = vb;
+                replacedByStdCam = true;
+                glOwnedCamera = false;
+                logBoot("vav_live_gl active: " + sess.sessionDir().getName());
+                return true;
+            }
+            restoreStockDirectDisplay(sess, "vav_live_start_failed");
+            return true;
+        }
+
+        if ("rearcam_id1_gl".equals(cfg.captureMode) || "rearcam_id2_gl".equals(cfg.captureMode)) {
+            final int targetId = "rearcam_id2_gl".equals(cfg.captureMode) ? 2 : 1;
+            RearCamera targetCam = (cam == id1OpenedCamera && id1OpenedId == targetId) ? cam : null;
+            if (targetCam == null) {
+                IN_INTERNAL.set(Boolean.TRUE);
+                try {
+                    if (cam != null) {
+                        try { cam.release(); } catch (Throwable ignored) {}
+                    }
+                    targetCam = RearCamera.open(targetId);
+                    if (targetCam != null) {
+                        id1OpenedCamera = targetCam;
+                        id1OpenedId = targetId;
+                        activeCamera = targetCam;
+                        sess.addEvent("rearcam_late_open id=" + targetId);
+                    }
+                } catch (Throwable t) {
+                    sess.addEvent("rearcam_late_open_err id=" + targetId + ": " + t);
+                    logBoot("rearcam late open(" + targetId + ") err: " + t);
+                } finally {
+                    IN_INTERNAL.set(Boolean.FALSE);
+                }
+            }
+            if (targetCam == null) {
+                restoreStockDirectDisplay(sess, "rearcam_open" + targetId + "_null");
+                return true;
+            }
+
+            final RearCamera camForGl = targetCam;
+            RearCamId1GlBridge gb = new RearCamId1GlBridge();
+            boolean started = gb.start(ctx, camForGl, sess, cfg,
+                    lastOverlayX, lastOverlayY, lastStockW, lastStockH,
+                    new RearCamId1GlBridge.PreviewStarter() {
+                        @Override
+                        public void onSurfaceTextureReady(RearCamera c, SurfaceTexture st) throws Throwable {
+                            IN_INTERNAL.set(Boolean.TRUE);
+                            try {
+                                applyRearCameraPreviewSize(c, cfg.previewSize, sess);
+                                c.setPreviewTexture(st);
+                                c.startPreview();
+                            } finally {
+                                IN_INTERNAL.set(Boolean.FALSE);
+                            }
+                        }
+                    },
+                    new RearCamId1GlBridge.FallbackHandler() {
+                        @Override
+                        public void onFallback(String reason) {
+                            restoreStockDirectDisplay(sess, reason);
+                        }
+                    });
+            if (started) {
+                glBridge = gb;
+                glRearCam = camForGl;
+                glOwnedCamera = true;
+                replacedByStdCam = false;
+                logBoot("rearcam_id" + targetId + "_gl bridge started: " + sess.sessionDir().getName());
+                return true;
+            }
+            restoreStockDirectDisplay(sess, "gl_bridge_start_false");
+            return true;
+        }
+
+        // Standard android.hardware.Camera(0 or 1) replace
+        int stdId = "camera_id1_replace".equals(cfg.captureMode) ? 1 : 0;
+        IN_INTERNAL.set(Boolean.TRUE);
+        try {
+            cam.release();
+            logBoot("released stock RearCamera(0) for Camera(" + stdId + ") capture");
+        } catch (Throwable t) {
+            logBoot("stock RearCamera release err: " + t);
+        } finally {
+            IN_INTERNAL.set(Boolean.FALSE);
+        }
+
+        StdCameraBridge sb = new StdCameraBridge();
+        if (sb.start(ctx, sess, cfg, stdId, lastOverlayX, lastOverlayY, lastStockW, lastStockH,
+                new StdCameraBridge.FallbackHandler() {
+                    @Override
+                    public void onFallback(String reason) {
+                        restoreStockDirectDisplay(sess, reason);
+                    }
+                })) {
+            stdBridge = sb;
+            replacedByStdCam = true;
+            glOwnedCamera = false;
+            logBoot(cfg.captureMode + " active: " + sess.sessionDir().getName());
+            return true;
+        }
+
+        restoreStockDirectDisplay(sess, "std_cam_open_failed");
+        return true;
+    }
+
+    private static void applyRearCameraPreviewSize(RearCamera c, String pref, ProbeSession sess) {
+        if (c == null || pref == null || "default".equals(pref)) return;
+        int rw;
+        int rh;
+        if ("1280x720".equals(pref)) {
+            rw = 1280;
+            rh = 720;
+        } else if ("800x480".equals(pref)) {
+            rw = 800;
+            rh = 480;
+        } else if ("640x480".equals(pref)) {
+            rw = 640;
+            rh = 480;
+        } else {
+            rw = 720;
+            rh = 480;
+        }
+        try {
+            RearCamera.Parameters p = c.getParameters();
+            if (p != null) {
+                p.setPreviewSize(rw, rh);
+                c.setParameters(p);
+                sess.addEvent("rearcam_gl_set_size=" + rw + "x" + rh);
+            }
+        } catch (Throwable t) {
+            sess.addEvent("rearcam_gl_set_size_err=" + t);
+        }
+    }
+
+    private static synchronized void restoreStockDirectDisplay(ProbeSession expectedSess, String reason) {
+        if (expectedSess == null || activeSession != expectedSess || !expectedSess.isActive()) {
+            return;
+        }
+        expectedSess.markFallbackTriggered();
+        expectedSess.addEvent("restoring_stock_dd reason=" + reason);
+        logBoot("restoring stock RearCamera Direct Display reason=" + reason);
+
+        RearCamera oldGl = glRearCam;
+        glRearCam = null;
+        if (oldGl != null) {
+            IN_INTERNAL.set(Boolean.TRUE);
+            try { oldGl.stopPreview(); } catch (Throwable ignored) {}
+            try { oldGl.release(); } catch (Throwable ignored) {}
+            IN_INTERNAL.set(Boolean.FALSE);
+        }
+
+        stopCaptureBridges();
+        SplitScreenGuard.onVavStop();
+
+        glOwnedCamera = false;
+        id1OpenedCamera = null;
+        id1OpenedId = -1;
+
+        IN_INTERNAL.set(Boolean.TRUE);
+        try {
+            RearCamera fb = RearCamera.open();
+            if (fb != null) {
+                try {
+                    RearCamera.Parameters p = fb.getParameters();
+                    if (p != null) {
+                        p.setPreviewSize(lastStockW, lastStockH);
+                        p.setPreviewOverlay(lastOverlayX, lastOverlayY);
+                        fb.setParameters(p);
+                    }
+                } catch (Throwable ignored) {}
+                fb.startPreview();
+                fallbackRearCam = fb;
+                replacedByStdCam = true;
+                expectedSess.setActiveCallbackKind("fallback_stock_dd");
+                expectedSess.addEvent("stock_dd_restored " + lastStockW + "x" + lastStockH + "@" + lastOverlayX + "," + lastOverlayY);
+                logBoot("stock fallback RearCamera.startPreview() restored");
+            } else {
+                expectedSess.addEvent("stock_dd_restore_open_null");
+            }
+        } catch (Throwable t) {
+            expectedSess.addEvent("stock_dd_restore_err: " + t);
+            logBoot("stock fallback RearCamera restore err: " + t);
+        } finally {
+            IN_INTERNAL.set(Boolean.FALSE);
+        }
+    }
+
+    private static synchronized void stopEverything(String reason, boolean keepPendingIdOpen) {
+        RearCamera oldGl = glRearCam;
+        glRearCam = null;
+        if (oldGl != null) {
+            IN_INTERNAL.set(Boolean.TRUE);
+            try { oldGl.stopPreview(); } catch (Throwable ignored) {}
+            try { oldGl.release(); } catch (Throwable ignored) {}
+            IN_INTERNAL.set(Boolean.FALSE);
+        }
+
+        stopCaptureBridges();
+        SplitScreenGuard.onVavStop();
+        RearCamera fb = fallbackRearCam;
+        if (fb != null) {
+            fallbackRearCam = null;
+            IN_INTERNAL.set(Boolean.TRUE);
+            try { fb.stopPreview(); } catch (Throwable ignored) {}
+            try { fb.release(); } catch (Throwable ignored) {}
+            IN_INTERNAL.set(Boolean.FALSE);
+        }
+        replacedByStdCam = false;
+        glOwnedCamera = false;
+        if (!keepPendingIdOpen) {
+            id1OpenedCamera = null;
+            id1OpenedId = -1;
+        }
+
+        ProbeSession s = activeSession;
+        if (s != null) {
+            activeSession = null;
+            s.stop(reason);
+            logBoot("session stopped (" + reason + "): " + s.sessionDir().getName());
+        }
+    }
+
+    private static void stopCaptureBridges() {
+        VavLiveGlBridge vb = vavLiveBridge;
+        if (vb != null) {
+            vavLiveBridge = null;
+            vb.stop();
+        }
+        RearCamId1GlBridge gb = glBridge;
+        if (gb != null) {
+            glBridge = null;
+            gb.stop();
+        }
+        StdCameraBridge sb = stdBridge;
+        if (sb != null) {
+            stdBridge = null;
+            sb.stop();
+        }
+    }
+
+    private static ProbeSession.Config readConfig(ModContext mod) {
+        ProbeSession.Config cfg = new ProbeSession.Config();
+        cfg.captureMode = mod.settingString("capture_mode", "vav_live_gl");
+        cfg.previewSize = mod.settingString("preview_size", "720x480");
+        cfg.layoutMode = mod.settingString("layout_mode", "split_1140_640");
+        cfg.overlayLayer = mod.settingString("overlay_layer", "rear_camera");
+        cfg.cameraLatencyMs = parseIntSafe(mod.settingString("camera_latency_ms", "120"), 120);
+        cfg.previewFormat = mod.settingString("preview_format", "default");
+        cfg.liveRearWedge = mod.settingBoolean("live_rear_wedge", true);
+        cfg.showHudBadge = mod.settingBoolean("show_hud_badge", true);
+        cfg.autoFallback = mod.settingBoolean("auto_fallback", true);
+        cfg.targetFps = parseIntSafe(mod.settingString("target_fps", "10"), 10);
+        cfg.maxDurationSec = parseIntSafe(mod.settingString("max_duration_sec", "90"), 90);
+        cfg.maxSessionMb = parseIntSafe(mod.settingString("max_session_mb", "40"), 40);
+        cfg.dumpRawFrames = mod.settingBoolean("dump_raw_frames", true);
+        cfg.enableHscan = mod.settingBoolean("enable_hscan", true);
+        return cfg;
+    }
+
+    private static int parseIntSafe(String s, int def) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    private static boolean tryHook(Class<?> cls, String name, Object... argsAndCb) {
+        try {
+            Hooks.findAndHookMethod(cls, name, argsAndCb);
+            return true;
+        } catch (Throwable t) {
+            logBoot("hook failed " + cls.getSimpleName() + "." + name + ": " + t);
+            return false;
+        }
+    }
+
+    private static int safeGear() {
+        try { return RearCamera.getGearStatus(); } catch (Throwable t) { return -99; }
+    }
+
+    private static int safeCamType() {
+        try { return RearCamera.getCameraType(); } catch (Throwable t) { return -99; }
+    }
+
+    public static synchronized void logBoot(String msg) {
+        ModContext m = modCtx;
+        if (m != null) {
+            m.log(msg);
+        }
+        try {
+            File dir = new File(ProbeSession.ROOT_DIR);
+            dir.mkdirs();
+            File f = new File(dir, "probe_boot.log");
+            if (f.exists() && f.length() > BOOT_LOG_MAX_BYTES) {
+                f.delete();
+            }
+            String stamp = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new Date());
+            String line = stamp + " " + msg + "\n";
+            FileOutputStream fos = new FileOutputStream(f, true);
+            fos.write(line.getBytes("UTF-8"));
+            fos.close();
+            f.setReadable(true, false);
+        } catch (Throwable ignored) {
+        }
+    }
+}
