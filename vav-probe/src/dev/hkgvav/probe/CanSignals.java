@@ -32,7 +32,11 @@ public final class CanSignals implements HscanFramer.RecordListener {
         public String pas11Hex = "";
     }
 
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+    private static final String ZERO_PAS11_HEX = "00000000";
+
     private final Snapshot current = new Snapshot();
+    private final Snapshot sinkSnap = new Snapshot();
     private final long[] fnCounts = new long[256];
     private final long[] fnNonZero = new long[256];
     private final boolean[] seenGear = new boolean[16];
@@ -116,7 +120,7 @@ public final class CanSignals implements HscanFramer.RecordListener {
                 }
                 break;
             case FN_PAS11:
-                current.pas11Hex = toHex(buf, off, len);
+                current.pas11Hex = (!nz && len == 4) ? ZERO_PAS11_HEX : toHex(buf, off, len);
                 relevant = true;
                 break;
             default:
@@ -124,7 +128,8 @@ public final class CanSignals implements HscanFramer.RecordListener {
         }
 
         if (relevant && sink != null) {
-            sink.onRelevantRecord(fn, copySnapshot(), tMs);
+            copyInto(sinkSnap);
+            sink.onRelevantRecord(fn, sinkSnap, tMs);
         }
     }
 
@@ -139,11 +144,18 @@ public final class CanSignals implements HscanFramer.RecordListener {
     }
 
     public synchronized Snapshot snapshot() {
-        return copySnapshot();
+        Snapshot s = new Snapshot();
+        copyInto(s);
+        return s;
     }
 
-    private Snapshot copySnapshot() {
-        Snapshot s = new Snapshot();
+    public synchronized void snapshotInto(Snapshot dst) {
+        if (dst != null) {
+            copyInto(dst);
+        }
+    }
+
+    private void copyInto(Snapshot s) {
         s.gear = current.gear;
         s.ready = current.ready;
         s.whlFl = current.whlFl;
@@ -155,7 +167,6 @@ public final class CanSignals implements HscanFramer.RecordListener {
         s.evSpeedKph = current.evSpeedKph;
         s.brakeBar = current.brakeBar;
         s.pas11Hex = current.pas11Hex;
-        return s;
     }
 
     public synchronized long fnCount(int fn) {
@@ -224,12 +235,11 @@ public final class CanSignals implements HscanFramer.RecordListener {
 
     public static String toHex(byte[] b, int off, int len) {
         if (b == null || len <= 0) return "";
-        char[] hex = "0123456789abcdef".toCharArray();
         char[] out = new char[len * 2];
         for (int i = 0; i < len; i++) {
             int v = b[off + i] & 0xFF;
-            out[i * 2] = hex[v >>> 4];
-            out[i * 2 + 1] = hex[v & 0x0F];
+            out[i * 2] = HEX_DIGITS[v >>> 4];
+            out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
         }
         return new String(out);
     }

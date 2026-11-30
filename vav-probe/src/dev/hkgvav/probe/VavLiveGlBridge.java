@@ -1,13 +1,13 @@
 package dev.hkgvav.probe;
 
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.PixelFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.opengl.GLSurfaceView;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.WindowManager;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.microedition.khronos.egl.EGL10;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.egl.EGLDisplay;
@@ -51,6 +52,8 @@ public final class VavLiveGlBridge {
     private WindowManager windowManager;
     private GLSurfaceView glView;
     private VavGlRenderer renderer;
+    private HandlerThread callbackThread;
+    private Handler callbackHandler;
     private SurfaceTexture activeSurfaceTexture;
     private Camera activeCamera;
 
@@ -59,6 +62,8 @@ public final class VavLiveGlBridge {
     private volatile long availCount;
     private volatile boolean blackFrameDetected;
     private volatile boolean retriedNv21;
+    private volatile String stCbThreadName = "none";
+    private final AtomicBoolean consumeQueued = new AtomicBoolean(false);
 
     private final int cameraId = 0;
     private int previewW = 720;
@@ -94,6 +99,21 @@ public final class VavLiveGlBridge {
         this.availCount = 0L;
         this.blackFrameDetected = false;
         this.retriedNv21 = false;
+        this.stCbThreadName = "none";
+        this.consumeQueued.set(false);
+
+        HandlerThread cbThread = new HandlerThread("vav-st-cb", android.os.Process.THREAD_PRIORITY_DISPLAY);
+        cbThread.start();
+        Handler cbHandler = new Handler(cbThread.getLooper());
+        synchronized (lock) {
+            if (this.callbackThread != null) {
+                try {
+                    this.callbackThread.quit();
+                } catch (Throwable ignored) {}
+            }
+            this.callbackThread = cbThread;
+            this.callbackHandler = cbHandler;
+        }
 
         final boolean fullscreen = "fullscreen_split".equals(cfg.layoutMode);
         final int ovX = fullscreen ? 0 : (stockOverlayX >= 0 ? stockOverlayX : 140);
@@ -137,24 +157,49 @@ public final class VavLiveGlBridge {
             gv.setEGLConfigChooser(new FastRgb565ConfigChooser());
             gv.getHolder().setFormat(PixelFormat.RGB_565);
             gv.setZOrderOnTop(true);
-            gv.setBackgroundColor(Color.TRANSPARENT);
 
-            final VavGlRenderer r = new VavGlRenderer(ctx, sess.odometry(), sess, new VavGlRenderer.Callbacks() {
+            final Handler cbHandler;
+            synchronized (lock) {
+                cbHandler = this.callbackHandler;
+            }
+            final Runnable consumeTask = new Runnable() {
+                @Override
+                public void run() {
+                    consumeQueued.set(false);
+                    if (stopped) return;
+                    VavGlRenderer rnd = renderer;
+                    if (rnd == null || rnd.hasLatchedFrame()) return;
+                    boolean shouldRender = rnd.consumeQueuedFrameOnGlThread();
+                    if (shouldRender && !stopped) {
+                        gv.requestRender();
+                    } else if (!stopped && rnd.pendingFrameCount() > 0) {
+                        if (consumeQueued.compareAndSet(false, true)) {
+                            gv.queueEvent(this);
+                        }
+                    }
+                }
+            };
+            final VavGlRenderer r = new VavGlRenderer(ctx, sess.odometry(), sess, cbHandler, new VavGlRenderer.Callbacks() {
                 @Override
                 public void onSurfaceTextureReady(final SurfaceTexture st) {
                     st.setOnFrameAvailableListener(new SurfaceTexture.OnFrameAvailableListener() {
                         @Override
                         public void onFrameAvailable(SurfaceTexture surfaceTexture) {
                             long nowMs = SystemClock.uptimeMillis();
+                            if ("none".equals(stCbThreadName)) {
+                                stCbThreadName = Thread.currentThread().getName();
+                            }
                             VavGlRenderer rnd = renderer;
-                            boolean wasPending = (rnd != null) && rnd.notifyFrameAvailable();
-                            sess.perf().onFrameArrival(wasPending, nowMs);
+                            int prevPending = (rnd != null) ? rnd.markFrameArrived() : 0;
+                            sess.perf().onFrameArrival(prevPending >= 2, nowMs);
                             long c = ++availCount;
                             if (c == 1L) {
                                 sess.perf().markFirstAvail(nowMs, retriedNv21);
-                                sess.addEvent("vav_gl_first_frame");
+                                sess.addEvent("vav_gl_first_frame stCb=" + stCbThreadName);
                             }
-                            if (!stopped) gv.requestRender();
+                            if (!stopped && consumeQueued.compareAndSet(false, true)) {
+                                gv.queueEvent(consumeTask);
+                            }
                         }
                     });
                     synchronized (lock) {
@@ -174,6 +219,13 @@ public final class VavLiveGlBridge {
                 public void onFrame30Reached() {
                     if (sess.isPersistSession()) {
                         sess.requestSurfaceFlingerDumpAsync();
+                    }
+                }
+
+                @Override
+                public void onPendingConsumeNeeded() {
+                    if (!stopped && consumeQueued.compareAndSet(false, true)) {
+                        gv.queueEvent(consumeTask);
                     }
                 }
 
@@ -201,7 +253,7 @@ public final class VavLiveGlBridge {
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSPARENT);
+                    PixelFormat.OPAQUE);
             lp.gravity = Gravity.TOP | Gravity.LEFT;
             addOverlayWithFallback(wm, gv, lp, sess);
 
@@ -306,6 +358,9 @@ public final class VavLiveGlBridge {
                     if (!stopped && sess.isActive()) {
                         availCount = 0L;
                         blackFrameDetected = false;
+                        consumeQueued.set(false);
+                        VavGlRenderer rnd = renderer;
+                        if (rnd != null) rnd.resetPacer();
                         openAndStartCamera(sess, cfg, true);
                     }
                 }
@@ -549,6 +604,9 @@ public final class VavLiveGlBridge {
     public void stop() {
         final WindowManager wm;
         final GLSurfaceView gv;
+        final VavGlRenderer rnd;
+        final ProbeSession sess;
+        final HandlerThread cbThread;
         final SurfaceTexture st;
         final Camera cam;
         synchronized (lock) {
@@ -558,13 +616,22 @@ public final class VavLiveGlBridge {
             windowManager = null;
             gv = glView;
             glView = null;
+            rnd = renderer;
             renderer = null;
+            cbThread = callbackThread;
+            callbackThread = null;
+            callbackHandler = null;
             st = activeSurfaceTexture;
             activeSurfaceTexture = null;
             cam = activeCamera;
             activeCamera = null;
+            sess = session;
             session = null;
             lock.notifyAll();
+        }
+
+        if (sess != null && rnd != null) {
+            sess.addEvent(rnd.pacerStatsEvent(stCbThreadName));
         }
 
         if (st != null) {
@@ -591,7 +658,7 @@ public final class VavLiveGlBridge {
         if (cam != null) {
             cameraClosing = true;
         }
-        if (cam != null || gv != null || st != null) {
+        if (cam != null || gv != null || st != null || cbThread != null) {
             Thread closeThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -612,6 +679,13 @@ public final class VavLiveGlBridge {
                     }
                     if (st != null) {
                         try { st.release(); } catch (Throwable ignored) {}
+                    }
+                    if (cbThread != null) {
+                        try {
+                            cbThread.quitSafely();
+                        } catch (Throwable ignored) {
+                            try { cbThread.quit(); } catch (Throwable ignored2) {}
+                        }
                     }
                     if (wm != null && gv != null) {
                         mainHandler.post(new Runnable() {

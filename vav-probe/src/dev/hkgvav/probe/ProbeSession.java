@@ -67,6 +67,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     private final List<String> events = new ArrayList<String>();
     private final StringBuilder extraDiag = new StringBuilder();
     private final CanSignals signals = new CanSignals();
+    private final CanSignals.Snapshot hudSnap = new CanSignals.Snapshot();
     private final OdometryTracker odometry = new OdometryTracker();
     private final PerfMetrics perf = new PerfMetrics();
     private final HscanTelemetry hscan;
@@ -387,7 +388,8 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     }
 
     public String hudLine() {
-        CanSignals.Snapshot s = signals.snapshot();
+        signals.snapshotInto(hudSnap);
+        CanSignals.Snapshot s = hudSnap;
         String gStr;
         switch (s.gear) {
             case 0: gStr = "P"; break;
@@ -402,13 +404,13 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         String sasStr = Double.isNaN(s.sasDeg) ? "---" : String.format(Locale.US, "%+.0f", s.sasDeg);
         if (liveMode && !fallbackTriggered) {
             return String.format(Locale.US,
-                    "VAV 0.5.2 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f",
+                    "VAV 0.5.4 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f",
                     perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
                     perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph);
         }
         String modeTag = shortModeTag();
         return String.format(Locale.US,
-                "VAV 0.5.2 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
+                "VAV 0.5.4 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
                 modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
@@ -741,7 +743,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.2 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.4 Report ===\n");
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');
         sb.append(String.format(Locale.US, "duration_ms=%d stop_reason=%s\n", durMs, stopReason));
         sb.append(String.format(Locale.US,

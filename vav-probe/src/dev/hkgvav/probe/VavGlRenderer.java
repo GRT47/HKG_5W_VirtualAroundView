@@ -15,12 +15,15 @@ import android.opengl.GLSurfaceView;
 import android.opengl.GLUtils;
 import android.opengl.Matrix;
 import android.os.Build;
+import android.os.Handler;
 import android.os.SystemClock;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.ShortBuffer;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
@@ -48,6 +51,7 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     private static final int HUD_BMP_H = 36;
     private static final int TITLE_BMP_W = 248;
     private static final int TITLE_BMP_H = 34;
+    private static final long MIN_FUSE_INTERVAL_MS = 60L;
 
     private static final Object ASSET_LOCK = new Object();
     private static volatile boolean prewarmStarted;
@@ -61,6 +65,7 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         void onSurfaceTextureReady(SurfaceTexture st);
         void onBlackFrameDetected();
         void onFrame30Reached();
+        void onPendingConsumeNeeded();
         void onGlError(String detail);
     }
 
@@ -256,16 +261,21 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     private final Context ctx;
     private final OdometryTracker odometry;
     private final ProbeSession session;
+    private final Handler stHandler;
     private final Callbacks callbacks;
+    private final FramePacer pacer = new FramePacer();
 
     private volatile SurfaceTexture surfaceTexture;
-    private volatile boolean hasNewFrame;
     private volatile boolean hasEverReceivedFrame;
+    private volatile boolean hasLatchedFrame;
     private volatile boolean resetPending;
+    private long latchedStTsNs;
 
     private final float[] texMat = new float[16];
     private final OdometryTracker.Pose poseBuf = new OdometryTracker.Pose();
     private final float[] arcVerts = new float[22 * 4];
+    private final float[] scaleBarVerts = new float[12];
+    private final RectF hudBgRect = new RectF();
     private final float[] hudQuadVerts = new float[16];
     private final float[] titleQuadVerts = new float[16];
     private final float[] cornerXv = new float[4];
@@ -330,6 +340,7 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     private int lastMaxCy;
 
     private boolean hasFusedOnce;
+    private long lastFuseMs;
     private double lastFusedX;
     private double lastFusedY;
     private double lastFusedPsi;
@@ -379,9 +390,15 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     }
 
     public VavGlRenderer(Context ctx, OdometryTracker odometry, ProbeSession session, Callbacks callbacks) {
+        this(ctx, odometry, session, null, callbacks);
+    }
+
+    public VavGlRenderer(Context ctx, OdometryTracker odometry, ProbeSession session,
+                         Handler stHandler, Callbacks callbacks) {
         this.ctx = ctx;
         this.odometry = odometry;
         this.session = session;
+        this.stHandler = stHandler;
         this.callbacks = callbacks;
         Matrix.setIdentityM(texMat, 0);
     }
@@ -390,10 +407,57 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         return surfaceTexture;
     }
 
-    public boolean notifyFrameAvailable() {
-        boolean wasPending = hasNewFrame;
-        hasNewFrame = true;
-        return wasPending;
+    public int markFrameArrived() {
+        return pacer.markArrival();
+    }
+
+    public int pendingFrameCount() {
+        return pacer.pendingCount();
+    }
+
+    public boolean hasLatchedFrame() {
+        return hasLatchedFrame;
+    }
+
+    public void resetPacer() {
+        hasLatchedFrame = false;
+        pacer.reset();
+    }
+
+    /**
+     * Runs on GLThread via GLSurfaceView.queueEvent() with EGL current. Drains SurfaceTexture
+     * immediately on every arrival so maxQueue=1 never stalls, and latches only 30fps same-parity
+     * frames for full rendering.
+     */
+    public boolean consumeQueuedFrameOnGlThread() {
+        SurfaceTexture st = this.surfaceTexture;
+        if (st == null || hasLatchedFrame || pacer.pendingCount() <= 0) {
+            return false;
+        }
+        pacer.takePending();
+        long stTsNs;
+        try {
+            st.updateTexImage();
+            st.getTransformMatrix(texMat);
+            stTsNs = st.getTimestamp();
+        } catch (Throwable ignored) {
+            return false;
+        }
+        hasEverReceivedFrame = true;
+        long paceTs = (stTsNs > 0L) ? stTsNs : System.nanoTime();
+        if (pacer.shouldRenderTimestamp(paceTs)) {
+            latchedStTsNs = stTsNs;
+            hasLatchedFrame = true;
+            return true;
+        }
+        return false;
+    }
+
+    public String pacerStatsEvent(String cbThread) {
+        return "vav_p2_pacer drained=" + pacer.drainedFrames()
+                + " skips=" + pacer.pacedSkips()
+                + " parityResyncs=" + pacer.parityResyncs()
+                + " stCb=" + cbThread;
     }
 
     public void requestResetMosaic() {
@@ -427,7 +491,7 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
             createWorldFbo();
             createCarAndBadgeTextures();
 
-            SurfaceTexture st = new SurfaceTexture(oesTexId);
+            SurfaceTexture st = createSurfaceTexture(oesTexId, stHandler);
             this.surfaceTexture = st;
             this.fpsWindowStartMs = SystemClock.uptimeMillis();
             if (session != null) {
@@ -468,20 +532,15 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
             resetPending = false;
             lastMinCx = Integer.MIN_VALUE;
             hasFusedOnce = false;
+            lastFuseMs = 0L;
         }
 
         boolean didFuse = false;
-        if (hasNewFrame) {
-            hasNewFrame = false;
-            long stTsNs = 0L;
-            try {
-                st.updateTexImage();
-                st.getTransformMatrix(texMat);
-                stTsNs = st.getTimestamp();
-                hasEverReceivedFrame = true;
-            } catch (Throwable ignored) {
-                return;
-            }
+        boolean consumedLatched = false;
+        if (hasLatchedFrame) {
+            hasLatchedFrame = false;
+            consumedLatched = true;
+            long stTsNs = latchedStTsNs;
 
             long nowMs = SystemClock.uptimeMillis();
             long nowNs = System.nanoTime();
@@ -506,16 +565,17 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
             boolean doFuse = false;
             if (!hasFusedOnce) {
                 doFuse = true;
-            } else {
+            } else if (nowMs - lastFuseMs >= MIN_FUSE_INTERVAL_MS) {
                 double dMove = Math.hypot(poseBuf.x - lastFusedX, poseBuf.y - lastFusedY);
                 double dYawDeg = Math.abs(Math.toDegrees(poseBuf.psi - lastFusedPsi));
-                if (dMove >= 0.03 || dYawDeg >= 0.6) {
+                if (dMove >= 0.04 || dYawDeg >= 0.8) {
                     doFuse = true;
                 }
             }
             if (doFuse) {
                 updateWorldFbo(poseBuf);
                 hasFusedOnce = true;
+                lastFuseMs = nowMs;
                 lastFusedX = poseBuf.x;
                 lastFusedY = poseBuf.y;
                 lastFusedPsi = poseBuf.psi;
@@ -540,9 +600,9 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
             return;
         }
 
-        renderSplitDisplay(poseBuf);
+        renderSplitDisplay(poseBuf, didFuse);
 
-        if (perf != null) {
+        if (consumedLatched && perf != null) {
             perf.onDrawFrameEnd((System.nanoTime() - drawStartNs) / 1000L, didFuse);
         }
 
@@ -553,6 +613,34 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
             sanityChecked = true;
             checkFrameSanity();
         }
+        if (pacer.pendingCount() > 0 && callbacks != null) {
+            callbacks.onPendingConsumeNeeded();
+        }
+    }
+
+    private static SurfaceTexture createSurfaceTexture(final int texId, Handler h) {
+        if (h == null) {
+            return new SurfaceTexture(texId);
+        }
+        final SurfaceTexture[] holder = new SurfaceTexture[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        if (h.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    holder[0] = new SurfaceTexture(texId);
+                } catch (Throwable ignored) {
+                } finally {
+                    latch.countDown();
+                }
+            }
+        })) {
+            try {
+                latch.await(500L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+            }
+        }
+        return (holder[0] != null) ? holder[0] : new SurfaceTexture(texId);
     }
 
     private static float wrapCoord(double v) {
@@ -675,7 +763,7 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisable(GLES20.GL_BLEND);
     }
 
-    private void renderSplitDisplay(OdometryTracker.Pose pose) {
+    private void renderSplitDisplay(OdometryTracker.Pose pose, boolean didFuse) {
         int vavW = Math.min(640, Math.max(360, viewW / 3));
         if (viewW == 1780 || viewW == 1920) {
             vavW = 640;
@@ -685,6 +773,10 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
 
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+        GLES20.glViewport(0, 0, viewW, viewH);
+        GLES20.glClearColor(0.06f, 0.08f, 0.11f, 1.0f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
 
         // 1) Left pane: live rear camera
         GLES20.glViewport(0, 0, liveW, viewH);
@@ -699,7 +791,9 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
 
         boolean showHud = session != null && session.config().showHudBadge;
         if (showHud) {
-            maybeUpdateHudTexture();
+            if (!didFuse) {
+                maybeUpdateHudTexture();
+            }
             GLES20.glEnable(GLES20.GL_BLEND);
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
             drawSpriteQuad(texHudId, hudQuadBuf);
@@ -864,13 +958,11 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         float y = -1.0f + (24.0f / (viewH * 0.5f));
         float tick = 6.0f / (viewH * 0.5f);
 
-        float[] bar = {
-                x0, y + tick, x0, y,
-                x0, y,        x1, y,
-                x1, y,        x1, y + tick
-        };
+        scaleBarVerts[0] = x0; scaleBarVerts[1] = y + tick; scaleBarVerts[2] = x0; scaleBarVerts[3] = y;
+        scaleBarVerts[4] = x0; scaleBarVerts[5] = y;        scaleBarVerts[6] = x1; scaleBarVerts[7] = y;
+        scaleBarVerts[8] = x1; scaleBarVerts[9] = y;        scaleBarVerts[10] = x1; scaleBarVerts[11] = y + tick;
         arcBuf.position(0);
-        arcBuf.put(bar).position(0);
+        arcBuf.put(scaleBarVerts).position(0);
         GLES20.glUseProgram(progColor);
         GLES20.glUniform4f(colUColor, 0.86f, 0.90f, 0.96f, 0.85f);
         GLES20.glLineWidth(2.0f);
@@ -922,7 +1014,8 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
 
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(text) + 24f);
-        hudCanvas.drawRoundRect(new RectF(0f, 0f, tw, HUD_BMP_H), 6f, 6f, hudBgPaint);
+        hudBgRect.set(0f, 0f, tw, HUD_BMP_H);
+        hudCanvas.drawRoundRect(hudBgRect, 6f, 6f, hudBgPaint);
         hudCanvas.drawText(text, 12f, HUD_BMP_H - 11f, hudTextPaint);
 
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texHudId);

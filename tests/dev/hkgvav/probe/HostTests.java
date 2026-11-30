@@ -189,6 +189,7 @@ public final class HostTests {
         testRun3HscanOdometryReplay();
         testBootLoggerAndSessionIds();
         testPerfMetricsInstrumentation();
+        testFramePacerAndCanZeroAlloc();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
 
@@ -516,5 +517,96 @@ public final class HostTests {
         check(sum.contains("P1_SUM mode=vav_live_gl 720x480 fmt=17"), "summary header");
         check(sum.contains("rToOpen=200") && sum.contains("retry=true"), "summary timeline & retry");
         System.out.println("HostTests: PerfMetrics P1 instrumentation OK");
+    }
+
+    private static void testFramePacerAndCanZeroAlloc() {
+        // 1) 59.94Hz NTSC (120 fields): every field drained, 60 rendered, 60 skipped, 0 parityResyncs
+        FramePacer p59 = new FramePacer();
+        long t0 = 100000000000L;
+        long step59 = 16683333L;
+        int renders59 = 0;
+        long prevRendered = -1L;
+        for (int i = 0; i < 120; i++) {
+            long ts = t0 + i * step59;
+            int prev = p59.markArrival();
+            check(prev == 0, "59.94Hz single arrival handoff");
+            p59.takePending();
+            if (p59.shouldRenderTimestamp(ts)) {
+                renders59++;
+                if (prevRendered > 0L) {
+                    double dtMs = (ts - prevRendered) / 1000000.0;
+                    checkClose(dtMs, 33.3667, 0.05, "59.94Hz rendered interval ~33.37ms");
+                }
+                prevRendered = ts;
+            }
+        }
+        check(p59.drainedFrames() == 120L, "59.94Hz 120 fields drained, got " + p59.drainedFrames());
+        check(renders59 == 60, "59.94Hz 120 fields -> 60 renders, got " + renders59);
+        check(p59.pacedSkips() == 60L, "59.94Hz 60 skips, got " + p59.pacedSkips());
+        check(p59.parityResyncs() == 0L, "59.94Hz 0 parityResyncs");
+
+        // 2) 60.00Hz (120 fields -> 60 renders), 50.00Hz PAL (100 fields -> 50 renders), 30Hz (60 frames -> 60 renders)
+        FramePacer p60 = new FramePacer();
+        int r60 = 0;
+        for (int i = 0; i < 120; i++) {
+            p60.markArrival();
+            p60.takePending();
+            if (p60.shouldRenderTimestamp(t0 + i * 16666667L)) r60++;
+        }
+        check(r60 == 60 && p60.pacedSkips() == 60L, "60.00Hz -> 60 renders, 60 skips, got " + r60);
+
+        FramePacer p50 = new FramePacer();
+        int r50 = 0;
+        for (int i = 0; i < 100; i++) {
+            p50.markArrival();
+            p50.takePending();
+            if (p50.shouldRenderTimestamp(t0 + i * 20000000L)) r50++;
+        }
+        check(r50 == 50 && p50.pacedSkips() == 50L, "50.00Hz PAL -> 50 renders, 50 skips, got " + r50);
+
+        FramePacer p30 = new FramePacer();
+        int r30 = 0;
+        for (int i = 0; i < 60; i++) {
+            p30.markArrival();
+            p30.takePending();
+            if (p30.shouldRenderTimestamp(t0 + i * 33333333L)) r30++;
+        }
+        check(r30 == 60 && p30.pacedSkips() == 0L, "30Hz progressive -> 60 renders, 0 skips");
+
+        // 3) Jittered 59.94Hz (+-6ms alternating) stays locked at 60 renders, 0 parityResyncs
+        FramePacer pj = new FramePacer();
+        int rj = 0;
+        for (int i = 0; i < 120; i++) {
+            long jitter = (i % 2 == 0) ? 6000000L : -6000000L;
+            pj.markArrival();
+            pj.takePending();
+            if (pj.shouldRenderTimestamp(t0 + i * step59 + jitter)) rj++;
+        }
+        check(rj == 60 && pj.parityResyncs() == 0L, "Jittered 59.94Hz locked at 60 renders, 0 parityResyncs, got rj=" + rj);
+
+        // 4) Stall recovery, tsNs == 0 fallback, and markArrival/takePending handoff
+        FramePacer ps = new FramePacer();
+        check(ps.shouldRenderTimestamp(t0), "initial frame renders");
+        check(!ps.shouldRenderTimestamp(t0 + 16683333L), "16.7ms odd field skipped");
+        check(ps.shouldRenderTimestamp(t0 + 120000000L), "stall >45ms resyncs and renders");
+        check(ps.shouldRenderTimestamp(0L), "tsNs==0 fallback renders");
+        check(ps.markArrival() == 0 && ps.markArrival() == 1 && ps.pendingCount() == 2, "markArrival increments pending");
+        check(ps.takePending() == 2 && ps.pendingCount() == 0, "takePending drains pending to 0");
+        ps.reset();
+        check(ps.pendingCount() == 0 && ps.shouldRenderTimestamp(t0), "reset restarts phase cleanly");
+
+        // 5) CanSignals.snapshotInto & zero-alloc FN_PAS11 all-zero
+        CanSignals sig = new CanSignals();
+        byte[] pasZero = new byte[] { 0x00, 0x00, 0x00, 0x00 };
+        byte[] whl = new byte[] { 0x20, 0x00, 0x20, 0x00, 0x20, 0x00, 0x20, 0x00 };
+        sig.onRecord(CanSignals.FN_PAS11, pasZero, 0, pasZero.length, 10L);
+        sig.onRecord(CanSignals.FN_WHL_SPD11, whl, 0, whl.length, 20L);
+        CanSignals.Snapshot sCopy = sig.snapshot();
+        CanSignals.Snapshot sInto = new CanSignals.Snapshot();
+        sig.snapshotInto(sInto);
+        check("00000000".equals(sInto.pas11Hex), "all-zero PAS11 returns canonical 00000000");
+        check(sInto.pas11Hex == sCopy.pas11Hex, "all-zero PAS11 reuses canonical interned string");
+        checkClose(sInto.whlRl, sCopy.whlRl, 1e-6, "snapshotInto matches snapshot whlRl");
+        System.out.println("HostTests: FramePacer + CanSignals zero-alloc OK");
     }
 }

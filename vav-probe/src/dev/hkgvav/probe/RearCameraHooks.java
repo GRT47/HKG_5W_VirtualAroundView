@@ -85,7 +85,7 @@ public final class RearCameraHooks {
         BootLogger.installCrashFlushHandler();
         syncFileLogging(mod);
         setCameraActiveFlag(false);
-        logBoot("RearCameraHooks.install v0.5.2 in " + app.packageName + " (" + app.processName + ")");
+        logBoot("RearCameraHooks.install v0.5.4 in " + app.packageName + " (" + app.processName + ")");
 
         if (sharedHscan == null) {
             HscanTelemetry hs = new HscanTelemetry();
