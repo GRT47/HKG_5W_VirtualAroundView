@@ -1,8 +1,24 @@
-# HKG Virtual Around View (`vav-probe` v0.5.2)
+# HKG Virtual Around View (`vav-probe` v0.5.8)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
 순정 `RearCamera(0)` Direct Display 대신 `Camera(0) -> SurfaceTexture` 제로 카피 GPU 경로(`vav_live_gl`, 기본)로 좌측 라이브 후방 영상(`1140x720` 또는 `1280x720`)과 우측 자차 중심 탑뷰 BEV(`640x720`)를 분할 렌더링하며, `hscan_mux` 실시간 오도메트리(`WHL_SPD11`, `SAS11`, `VCU1`)로 누적한 바닥 모자이크 위에 순정 `cam_pdw_car` 탑다운 차량 스프라이트와 동적 Ackermann 조향 궤적을 합성합니다.
+
+---
+
+## v0.5.4 ~ v0.5.8 주요 변경사항 (P2 30fps 안정화 + P3 고속 진입 + 실험적 녹화)
+
+- **v0.5.4 (P2 30fps 단일 패리티 및 미세 버벅임 제거)**:
+  - `FramePacer` 30fps 단일 필드 패리티 고정 + 매 프레임 `updateTexImage()` 즉시 drain (`BufferQueue` 정체 방지)
+  - `SurfaceTexture` 콜백 전용 `HandlerThread("vav-st-cb")` 오프로드, `CanSignals.snapshotInto()` 핫패스 무할당, `MIN_FUSE_INTERVAL_MS=60`, `GLSurfaceView` -> `SurfaceView` + FBO `glClear` 최적화
+  - 실차 검증(`v0.5.2` -> `v0.5.4`): `st_ts_dt` `b20_40` `26.0% -> 96.4%` (`b10_20 0%`), `draw_nonfuse` p50 `11.91 -> 3.19 ms`, `draw_fuse` p50 `13.26 -> 3.64 ms`, `SurfaceFlinger queued-frames=3 -> 0`, 커널 `SKIPPED FRAME=0`, `GC_FOR_ALLOC=0`
+- **v0.5.5 ~ v0.5.6 (P3 초고속 진입 & `YUY2` 포맷 확정)**:
+  - `VavGlEngine`: 영속 `EGL14` 컨텍스트·셰이더·월드 FBO를 부팅 시 사전 워밍(`354 ms`)하고 매 세션 재사용(`13~14 ms`)
+  - `gear_r_preopen` + `ty=2045` 오버레이: `VCU1 gear=7` 감지 즉시 선행 오픈 후 순정 `RearCamera.open()` 무중단 인계 -> 실차 **`gearR -> firstRender = 652 ms`** (순정 `open() 1,259 ms`보다 `-607 ms` 빠름)
+  - `tcc_cam` WDMA 실차 검증에 따라 `YUY2` 포맷 고정(재시도도 `YUY2` 전용; `NV21`/`YV12`는 진단 전용)
+- **v0.5.7 ~ v0.5.8 (토글형 USB 녹화 — 실험적)**:
+  - `record_video` 토글(기본 `false`), `RecordingPolicy`, `VavVideoRecorder`, `sync-probe.sh` `recordings/*.mp4` USB 이동 추가
+  - **알려진 제한**: Gen5W Android 4.4.2 `OMX.google.h264.encoder` `encodeLoop()` `IllegalStateException` 수정 전이므로 현재 실험 기능이며 일상 주행에서는 기본값 `false` 유지를 권장합니다.
 
 ---
 
@@ -67,10 +83,11 @@
 | `overlay_layer` | `rear_camera` | 윈도우 레이어 (`rear_camera` + `SplitScreenGuard` / `above_split` 2045/2046 시도 후 2035 폴백) |
 | `preview_size` | `720x480` | 카메라 해상도 (`720x480`, `640x480`, `1280x720`, `default`) |
 | `camera_latency_ms` | `120` | 카메라-CAN 지연 보정 (`0`, `60`, `120`, `200`, `350` ms) |
-| `preview_format` | `default` | 픽셀 포맷 (`default` 자동 + NV21 재시도, `nv21`, `yv12`, `yuy2`) |
+| `preview_format` | `default` | YUY2 (자동 + YUY2 재오픈 재시도, 권장; `nv21`/`yv12`는 Gen5W 진단 전용) |
 | `live_rear_wedge` | `true` | 후방 범퍼 직후 라이브 바닥 스트립 합성 |
 | `auto_fallback` | `true` | 3.0초 내 프레임 미수신 시 순정 Direct Display 자동 복귀 |
 | `show_hud_badge` | `true` | 라이브 FPS / 기어 / 속도 / 조향각 / 누적거리 및 P1 계측(`A/R/D/F/N`) GL HUD 배지 표시 |
+| `record_video` | `false` | 후진 시 좌측 카메라 + 우측 어라운드뷰 합성 `.mp4` USB 녹화 (실험적, 기본 off) |
 | `enable_hscan` | `true` | `hscan_mux` 실시간 차속·조향각·기어 오도메트리 수신 |
 | `debug_logging` | `false` | 세션 디렉터리/CSV/리포트/`.done` 기록 및 USB 동기화 활성화 (P1 계측 수집 시 `true`) |
 | `force_fallback_test` | `false` | 1.0초 스트리밍 후 강제 순정 Direct Display 폴백 전환 검증용 테스트 토글 |
@@ -86,22 +103,22 @@ powershell -ExecutionPolicy Bypass -File scripts\package-usb.ps1
 ```
 
 빌드 산출물 (`out\dist\`):
-- `vav-probe-0.5.2-hmgapi-usb.zip` — HMG-API 앱의 **Check USB updates**로 설치
-- `vav-probe-0.5.2-nemesis.zip` — NEMESIS USB 자동 설치
-- `vav-probe-0.5.2-nemesis-package.zip` — 단일 NEMESIS 패키지 아카이브
+- `vav-probe-0.5.8-hmgapi-usb.zip` — HMG-API 앱의 **Check USB updates**로 설치
+- `vav-probe-0.5.8-nemesis.zip` — NEMESIS USB 자동 설치
+- `vav-probe-0.5.8-nemesis-package.zip` — 단일 NEMESIS 패키지 아카이브
 
 ---
 
 ## 설치 방법
 
 ### 방법 A: HMG-API USB 업데이트 (권장)
-1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.2-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
-   - `USB:\HMGAPI\updates\vav-probe-0.5.2.zip`
+1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.8-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
+   - `USB:\HMGAPI\updates\vav-probe-0.5.8.zip`
    - `USB:\VAV_PROBE\.keep`
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 
 ### 방법 B: NEMESIS USB 자동 설치
-1. `vav-probe-0.5.2-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
+1. `vav-probe-0.5.8-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
 2. 차량 USB 포트에 연결해 NEMESIS 설치를 진행하고, 로그 동기화가 필요하면 USB 루트에 `VAV_PROBE` 폴더를 유지합니다.
 
 ---
