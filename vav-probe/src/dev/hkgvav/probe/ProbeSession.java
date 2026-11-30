@@ -31,7 +31,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         public String previewSize = "720x480";
         public String layoutMode = "split_1140_640";
         public String overlayLayer = "rear_camera";
-        public int cameraLatencyMs = 120;
+        public int cameraLatencyMs = 60;
         public String previewFormat = "default";
         public boolean liveRearWedge = true;
         public boolean showHudBadge = true;
@@ -415,13 +415,13 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         if (liveMode && !fallbackTriggered) {
             String recPrefix = recordingActive ? "REC | " : "";
             return String.format(Locale.US,
-                    "%sVAV 0.5.8 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f",
+                    "%sVAV 0.5.9 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f",
                     recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
                     perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph);
         }
         String modeTag = shortModeTag();
         return String.format(Locale.US,
-                "VAV 0.5.8 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
+                "VAV 0.5.9 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
                 modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
@@ -754,7 +754,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.8 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.9 Report ===\n");
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');
         sb.append(String.format(Locale.US, "duration_ms=%d stop_reason=%s\n", durMs, stopReason));
         sb.append(String.format(Locale.US,

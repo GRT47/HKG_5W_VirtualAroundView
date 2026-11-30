@@ -38,6 +38,11 @@ public final class OdometryTracker {
     private boolean hasPrevWhl;
     private double prevVKph;
     private long prevWhlMs;
+    private int pendingDes;
+    private long pendingStartMs;
+    private double pendingMinVKph;
+    private long pendingLowSinceMs = -1L;
+    private boolean pendingDecelSeen;
 
     private int latestGear = -1;
     private double latestSasDeg;
@@ -61,6 +66,11 @@ public final class OdometryTracker {
         hasPrevWhl = false;
         prevVKph = 0.0;
         prevWhlMs = 0L;
+        pendingDes = 0;
+        pendingStartMs = 0L;
+        pendingMinVKph = 0.0;
+        pendingLowSinceMs = -1L;
+        pendingDecelSeen = false;
         latestGear = -1;
         latestSasDeg = 0.0;
         x = 0.0;
@@ -96,12 +106,45 @@ public final class OdometryTracker {
         int stepSign;
         if (des == 0) {
             stepSign = (vKph > 0.10) ? curSign : 0;
+            pendingDes = 0;
+            pendingLowSinceMs = -1L;
+            pendingDecelSeen = false;
         } else if (des == curSign) {
             stepSign = curSign;
+            pendingDes = 0;
+            pendingLowSinceMs = -1L;
+            pendingDecelSeen = false;
         } else {
-            // Shifting D<->R while rolling: wait until speed drops to trough before flipping sign
-            if (vKph <= 0.15 || (hasPrevWhl && vKph > prevVKph + 0.02 && prevVKph <= 0.40)) {
+            // Shifting D<->R while rolling: wait until stop, speed-trough rebound (any trough),
+            // low-speed reversal plateau, or hard safety timeout before flipping direction.
+            if (pendingDes != des) {
+                pendingDes = des;
+                pendingStartMs = tMs;
+                pendingMinVKph = vKph;
+                pendingDecelSeen = false;
+                pendingLowSinceMs = (vKph <= 0.35) ? tMs : -1L;
+            } else {
+                if (vKph < pendingMinVKph - 0.01) {
+                    pendingMinVKph = vKph;
+                    pendingDecelSeen = true;
+                }
+                if (vKph <= 0.35) {
+                    if (pendingLowSinceMs < 0L) {
+                        pendingLowSinceMs = tMs;
+                    }
+                } else {
+                    pendingLowSinceMs = -1L;
+                }
+            }
+            long elapsedMs = Math.max(0L, tMs - pendingStartMs);
+            long lowDurMs = (pendingLowSinceMs >= 0L) ? Math.max(0L, tMs - pendingLowSinceMs) : 0L;
+            boolean rebound = (vKph >= pendingMinVKph + 0.08)
+                    && (pendingDecelSeen || elapsedMs >= 200L || pendingMinVKph <= 0.60);
+            if (vKph <= 0.18 || rebound || lowDurMs >= 220L || elapsedMs >= 1800L) {
                 curSign = des;
+                pendingDes = 0;
+                pendingLowSinceMs = -1L;
+                pendingDecelSeen = false;
             }
             stepSign = curSign;
         }

@@ -34,8 +34,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class VavGlRenderer {
     public static final float WORLD_SIZE_M = 14.08f;
-    public static final int FBO_SIZE = 512;
-    public static final int CELL_PX = 8;
+    public static final int FBO_SIZE = 1024;
+    public static final int CELL_PX = 16;
     public static final float CELL_M = WORLD_SIZE_M / (FBO_SIZE / CELL_PX); // 0.22 m/cell
     public static final float ACTIVE_HALF_M = 6.6f;
 
@@ -87,7 +87,7 @@ public final class VavGlRenderer {
     private static final String VS_FUSE =
             "attribute vec2 aVehPos;\n"
             + "attribute vec2 aCamUv;\n"
-            + "attribute vec2 aMeta;\n"
+            + "attribute vec3 aMeta;\n"
             + "uniform vec4 uPoseBase;\n"   // wrappedBaseX, wrappedBaseY, cosPsi, sinPsi
             + "uniform float uWorldSize;\n"
             + "uniform vec2 uTileOffset;\n"
@@ -98,9 +98,9 @@ public final class VavGlRenderer {
             + "  float wx = uPoseBase.x + uPoseBase.z * aVehPos.x - uPoseBase.w * aVehPos.y;\n"
             + "  float wy = uPoseBase.y + uPoseBase.w * aVehPos.x + uPoseBase.z * aVehPos.y;\n"
             + "  vec2 uv = (vec2(wx, wy) / uWorldSize) - uTileOffset;\n"
-            + "  gl_Position = vec4(2.0 * uv - 1.0, 0.0, 1.0);\n"
+            + "  gl_Position = vec4(2.0 * uv - 1.0, 2.0 * aMeta.z - 1.0, 1.0);\n"
             + "  vCamUv = (uTexMatrix * vec4(aCamUv, 0.0, 1.0)).xy;\n"
-            + "  vMeta = aMeta;\n"
+            + "  vMeta = aMeta.xy;\n"
             + "}\n";
 
     private static final String FS_FUSE =
@@ -112,20 +112,25 @@ public final class VavGlRenderer {
             + "varying vec2 vMeta;\n"
             + "bool isGuide(vec3 c) {\n"
             + "  bool bl = (c.b > 0.43) && ((c.b - c.r) > 0.21) && ((c.b - c.g) > 0.15);\n"
-            + "  bool rd = (c.r > 0.53) && ((c.r - c.g) > 0.25) && ((c.r - c.b) > 0.25);\n"
-            + "  bool yl = (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.24) && ((c.r - c.b) > 0.28)\n"
-            + "            && ((c.r - c.g) < 0.16) && ((c.g - c.r) < 0.10);\n"
+            + "  bool rd = (c.r > 0.55) && (c.g < 0.40) && (c.b < 0.40) && ((c.r - c.g) > 0.30) && ((c.r - c.b) > 0.30);\n"
+            + "  bool yl = (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.26) && ((c.r - c.b) > 0.30)\n"
+            + "            && ((c.r - c.g) < 0.15) && ((c.g - c.r) < 0.09);\n"
             + "  return bl || rd || yl;\n"
             + "}\n"
             + "void main() {\n"
             + "  if (vMeta.x < 0.02 || vMeta.y <= 0.0) discard;\n"
             + "  vec4 c0 = texture2D(sCam, vCamUv);\n"
-            + "  vec4 c1 = texture2D(sCam, vCamUv - uSteps.xy);\n"
-            + "  vec4 c2 = texture2D(sCam, vCamUv + uSteps.xy);\n"
-            + "  vec4 c3 = texture2D(sCam, vCamUv - uSteps.zw);\n"
-            + "  vec4 c4 = texture2D(sCam, vCamUv + uSteps.zw);\n"
-            + "  if (isGuide(c0.rgb) || isGuide(c1.rgb) || isGuide(c2.rgb) || isGuide(c3.rgb) || isGuide(c4.rgb)) discard;\n"
-            + "  float glareW = (c0.r > 0.90 && c0.g > 0.90 && c0.b > 0.90) ? 0.12 : 1.0;\n"
+            + "  vec2 d1 = uSteps.xy + uSteps.zw;\n"
+            + "  vec2 d2 = uSteps.xy - uSteps.zw;\n"
+            + "  bool g0 = isGuide(c0.rgb);\n"
+            + "  bool g1 = isGuide(texture2D(sCam, vCamUv - d1).rgb);\n"
+            + "  bool g2 = isGuide(texture2D(sCam, vCamUv + d1).rgb);\n"
+            + "  bool g3 = isGuide(texture2D(sCam, vCamUv - d2).rgb);\n"
+            + "  bool g4 = isGuide(texture2D(sCam, vCamUv + d2).rgb);\n"
+            + "  bool anyG = g0 || g1 || g2 || g3 || g4;\n"
+            + "  bool solidObj = g0 && g1 && g2 && g3 && g4;\n"
+            + "  if (anyG && !solidObj) discard;\n"
+            + "  float glareW = (c0.r > 0.94 && c0.g > 0.94 && c0.b > 0.94) ? 0.25 : 1.0;\n"
             + "  float alpha = vMeta.x * glareW;\n"
             + "  if (alpha < 0.02) discard;\n"
             + "  gl_FragColor = vec4(c0.rgb, alpha);\n"
@@ -175,19 +180,29 @@ public final class VavGlRenderer {
             "#extension GL_OES_EGL_image_external : require\n"
             + "precision mediump float;\n"
             + "uniform samplerExternalOES sCam;\n"
+            + "uniform vec4 uSteps;\n"
             + "varying vec2 vCamUv;\n"
             + "varying float vAlpha;\n"
             + "bool isGuide(vec3 c) {\n"
             + "  bool bl = (c.b > 0.43) && ((c.b - c.r) > 0.21) && ((c.b - c.g) > 0.15);\n"
-            + "  bool rd = (c.r > 0.53) && ((c.r - c.g) > 0.25) && ((c.r - c.b) > 0.25);\n"
-            + "  bool yl = (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.24) && ((c.r - c.b) > 0.28)\n"
-            + "            && ((c.r - c.g) < 0.16) && ((c.g - c.r) < 0.10);\n"
+            + "  bool rd = (c.r > 0.55) && (c.g < 0.40) && (c.b < 0.40) && ((c.r - c.g) > 0.30) && ((c.r - c.b) > 0.30);\n"
+            + "  bool yl = (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.26) && ((c.r - c.b) > 0.30)\n"
+            + "            && ((c.r - c.g) < 0.15) && ((c.g - c.r) < 0.09);\n"
             + "  return bl || rd || yl;\n"
             + "}\n"
             + "void main() {\n"
             + "  if (vAlpha < 0.01) discard;\n"
             + "  vec4 liveC = texture2D(sCam, vCamUv);\n"
-            + "  if (isGuide(liveC.rgb)) discard;\n"
+            + "  vec2 d1 = uSteps.xy + uSteps.zw;\n"
+            + "  vec2 d2 = uSteps.xy - uSteps.zw;\n"
+            + "  bool g0 = isGuide(liveC.rgb);\n"
+            + "  bool g1 = isGuide(texture2D(sCam, vCamUv - d1).rgb);\n"
+            + "  bool g2 = isGuide(texture2D(sCam, vCamUv + d1).rgb);\n"
+            + "  bool g3 = isGuide(texture2D(sCam, vCamUv - d2).rgb);\n"
+            + "  bool g4 = isGuide(texture2D(sCam, vCamUv + d2).rgb);\n"
+            + "  bool anyG = g0 || g1 || g2 || g3 || g4;\n"
+            + "  bool solidObj = g0 && g1 && g2 && g3 && g4;\n"
+            + "  if (anyG && !solidObj) discard;\n"
             + "  gl_FragColor = vec4(liveC.rgb, vAlpha);\n"
             + "}\n";
 
@@ -302,7 +317,7 @@ public final class VavGlRenderer {
     private int bgAPos, bgATex, bgUPoseBase, bgUWorldSize, bgUSWorld;
 
     private int progWedge;
-    private int wdgAPos, wdgACamUv, wdgAAlpha, wdgUTexMat, wdgUSCam;
+    private int wdgAPos, wdgACamUv, wdgAAlpha, wdgUTexMat, wdgUSCam, wdgUSteps;
 
     private int progSprite;
     private int sprAPos, sprATex, sprUSTex;
@@ -313,6 +328,8 @@ public final class VavGlRenderer {
     private int oesTexId;
     private int fboWorldId;
     private int texWorldId;
+    private int rboWorldDepthId;
+    private boolean hasWorldDepth;
     private int recFboId;
     private int recFboTexId;
     private int recFboW;
@@ -355,6 +372,7 @@ public final class VavGlRenderer {
     private int fpsWindowFrames;
     private float measuredFps;
     private boolean sanityChecked;
+    private boolean texMatLogged;
 
     static boolean isOemCarCached() {
         return cachedIsOemCar;
@@ -446,6 +464,7 @@ public final class VavGlRenderer {
         this.fpsWindowFrames = 0;
         this.measuredFps = 0f;
         this.sanityChecked = false;
+        this.texMatLogged = false;
         this.lastHudText = "";
         this.lastHudUploadMs = 0L;
         this.pacer.reset();
@@ -465,6 +484,8 @@ public final class VavGlRenderer {
         this.oesTexId = 0;
         this.fboWorldId = 0;
         this.texWorldId = 0;
+        this.rboWorldDepthId = 0;
+        this.hasWorldDepth = false;
         this.recFboId = 0;
         this.recFboTexId = 0;
         this.recFboW = 0;
@@ -535,11 +556,11 @@ public final class VavGlRenderer {
         ProbeSession sess = this.session;
         if (sess != null) {
             sess.addEvent(String.format(Locale.US,
-                    "vav_gl_init reused=%s renderer=%s ver=%s fbo=%dx%d fuseIdx=%d wedgeIdx=%d car=%s",
+                    "vav_gl_init reused=%s renderer=%s ver=%s fbo=%dx%d depth=%s fuseIdx=%d wedgeIdx=%d car=%s",
                     reusedGl,
                     GLES20.glGetString(GLES20.GL_RENDERER),
                     GLES20.glGetString(GLES20.GL_VERSION),
-                    FBO_SIZE, FBO_SIZE, mesh.fuse.indexCount, mesh.wedge.indexCount,
+                    FBO_SIZE, FBO_SIZE, hasWorldDepth, mesh.fuse.indexCount, mesh.wedge.indexCount,
                     cachedIsOemCar ? "oem" : "procedural"));
         }
         return st;
@@ -665,6 +686,13 @@ public final class VavGlRenderer {
                 perf.onSurfaceTextureTimestamp(stTsNs, nowMs * 1000000L, nowNs, elNs);
                 perf.onRenderFrameStart(nowMs, nowNs);
             }
+            if (!texMatLogged && sess != null) {
+                texMatLogged = true;
+                sess.addEvent(String.format(Locale.US,
+                        "vav_gl_texmat m=[%.3f,%.3f,%.3f,%.3f | %.3f,%.3f,%.3f,%.3f]",
+                        texMat[0], texMat[1], texMat[4], texMat[5],
+                        texMat[12], texMat[13], texMat[10], texMat[14]));
+            }
 
             frameCount++;
             fpsWindowFrames++;
@@ -675,9 +703,11 @@ public final class VavGlRenderer {
                 fpsWindowStartMs = nowMs;
             }
 
-            int latencyMs = sess != null ? sess.config().cameraLatencyMs : 120;
+            int latencyMs = sess != null ? sess.config().cameraLatencyMs : 60;
+            long stMs = stTsNs / 1000000L;
+            long frameTsMs = (stTsNs > 0L && Math.abs(nowMs - stMs) < 500L) ? stMs : nowMs;
             if (odom != null) {
-                odom.poseAt(nowMs - latencyMs, poseBuf);
+                odom.poseAt(frameTsMs - latencyMs, poseBuf);
             }
 
             boolean doFuse = false;
@@ -686,7 +716,7 @@ public final class VavGlRenderer {
             } else if (nowMs - lastFuseMs >= MIN_FUSE_INTERVAL_MS) {
                 double dMove = Math.hypot(poseBuf.x - lastFusedX, poseBuf.y - lastFusedY);
                 double dYawDeg = Math.abs(Math.toDegrees(poseBuf.psi - lastFusedPsi));
-                if (dMove >= 0.04 || dYawDeg >= 0.8) {
+                if (dMove >= 0.07 || dYawDeg >= 1.2) {
                     doFuse = true;
                 }
             }
@@ -706,7 +736,7 @@ public final class VavGlRenderer {
             }
         } else {
             long nowMs = SystemClock.uptimeMillis();
-            int latencyMs = sess != null ? sess.config().cameraLatencyMs : 120;
+            int latencyMs = sess != null ? sess.config().cameraLatencyMs : 60;
             if (odom != null) {
                 odom.poseAt(nowMs - latencyMs, poseBuf);
             }
@@ -845,37 +875,43 @@ public final class VavGlRenderer {
         int maxCy = (int) Math.floor((carCy + ACTIVE_HALF_M) / CELL_M);
 
         GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        int clearBits = GLES20.GL_COLOR_BUFFER_BIT | (hasWorldDepth ? GLES20.GL_DEPTH_BUFFER_BIT : 0);
+        if (hasWorldDepth) {
+            GLES20.glDepthMask(true);
+            GLES20.glClearDepthf(1.0f);
+        }
         if (lastMinCx == Integer.MIN_VALUE
                 || Math.abs(minCx - lastMinCx) >= 32
                 || Math.abs(minCy - lastMinCy) >= 32) {
             GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
             GLES20.glClearColor(0f, 0f, 0f, 0f);
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            GLES20.glClear(clearBits);
         } else {
             GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
             GLES20.glClearColor(0f, 0f, 0f, 0f);
             if (maxCx > lastMaxCx) {
                 for (int cx = Math.max(lastMaxCx + 1, minCx); cx <= maxCx; cx++) {
                     GLES20.glScissor((cx & 63) * CELL_PX, 0, CELL_PX, FBO_SIZE);
-                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    GLES20.glClear(clearBits);
                 }
             }
             if (minCx < lastMinCx) {
                 for (int cx = minCx; cx <= Math.min(lastMinCx - 1, maxCx); cx++) {
                     GLES20.glScissor((cx & 63) * CELL_PX, 0, CELL_PX, FBO_SIZE);
-                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    GLES20.glClear(clearBits);
                 }
             }
             if (maxCy > lastMaxCy) {
                 for (int cy = Math.max(lastMaxCy + 1, minCy); cy <= maxCy; cy++) {
                     GLES20.glScissor(0, (cy & 63) * CELL_PX, FBO_SIZE, CELL_PX);
-                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    GLES20.glClear(clearBits);
                 }
             }
             if (minCy < lastMinCy) {
                 for (int cy = minCy; cy <= Math.min(lastMinCy - 1, maxCy); cy++) {
                     GLES20.glScissor(0, (cy & 63) * CELL_PX, FBO_SIZE, CELL_PX);
-                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    GLES20.glClear(clearBits);
                 }
             }
             GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
@@ -906,6 +942,11 @@ public final class VavGlRenderer {
         GLES20.glBlendFuncSeparate(
                 GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA,
                 GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        if (hasWorldDepth) {
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+            GLES20.glDepthFunc(GLES20.GL_LEQUAL);
+            GLES20.glDepthMask(true);
+        }
 
         GLES20.glUseProgram(progFuse);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
@@ -915,8 +956,8 @@ public final class VavGlRenderer {
         GLES20.glUniform4f(fuseUPoseBase, baseX, baseY, (float) cs, (float) sn);
         GLES20.glUniform1f(fuseUWorldSize, WORLD_SIZE_M);
 
-        float dxN = 5.0f / VavCalibration.IMG_W;
-        float dyN = 5.0f / VavCalibration.IMG_H;
+        float dxN = 4.5f / 720.0f;
+        float dyN = 2.5f / 240.0f;
         GLES20.glUniform4f(fuseUSteps,
                 texMat[0] * dxN, texMat[1] * dxN,
                 texMat[4] * dyN, texMat[5] * dyN);
@@ -930,7 +971,7 @@ public final class VavGlRenderer {
         GLES20.glVertexAttribPointer(fuseACamUv, 2, GLES20.GL_FLOAT, false, stride, fuseVertBuf);
         fuseVertBuf.position(4);
         GLES20.glEnableVertexAttribArray(fuseAMeta);
-        GLES20.glVertexAttribPointer(fuseAMeta, 2, GLES20.GL_FLOAT, false, stride, fuseVertBuf);
+        GLES20.glVertexAttribPointer(fuseAMeta, 3, GLES20.GL_FLOAT, false, stride, fuseVertBuf);
 
         int tx0 = (int) Math.floor(minWx / WORLD_SIZE_M);
         int tx1 = (int) Math.floor(maxWx / WORLD_SIZE_M);
@@ -943,6 +984,9 @@ public final class VavGlRenderer {
                 GLES20.glDrawElements(GLES20.GL_TRIANGLES, mesh.fuse.indexCount, GLES20.GL_UNSIGNED_SHORT, fuseIdxBuf);
             }
         }
+        if (hasWorldDepth) {
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        }
         GLES20.glDisable(GLES20.GL_BLEND);
     }
 
@@ -953,6 +997,7 @@ public final class VavGlRenderer {
         ensureBadgeQuads(liveW, vavW, outH, forEncoder);
 
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, targetFboId);
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glDisable(GLES20.GL_BLEND);
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
         GLES20.glViewport(0, 0, outW, outH);
@@ -1053,6 +1098,11 @@ public final class VavGlRenderer {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
         GLES20.glUniform1i(wdgUSCam, 0);
         GLES20.glUniformMatrix4fv(wdgUTexMat, 1, false, texMat, 0);
+        float dxN = 4.5f / 720.0f;
+        float dyN = 2.5f / 240.0f;
+        GLES20.glUniform4f(wdgUSteps,
+                texMat[0] * dxN, texMat[1] * dxN,
+                texMat[4] * dyN, texMat[5] * dyN);
 
         int stride = VavMesh.WEDGE_FLOATS_PER_VERT * 4;
         wedgeVertBuf.position(0);
@@ -1204,7 +1254,7 @@ public final class VavGlRenderer {
         if (now - lastHudUploadMs < 250L && lastHudUploadMs > 0L) {
             return;
         }
-        String text = session != null ? session.hudLine() : "VAV 0.5.8";
+        String text = session != null ? session.hudLine() : "VAV 0.5.9";
         if (text.equals(lastHudText) && lastHudUploadMs > 0L) {
             return;
         }
@@ -1286,6 +1336,7 @@ public final class VavGlRenderer {
         wdgAAlpha = GLES20.glGetAttribLocation(progWedge, "aAlpha");
         wdgUTexMat = GLES20.glGetUniformLocation(progWedge, "uTexMatrix");
         wdgUSCam = GLES20.glGetUniformLocation(progWedge, "sCam");
+        wdgUSteps = GLES20.glGetUniformLocation(progWedge, "uSteps");
 
         progSprite = buildProgram("SPRITE", VS_SPRITE, FS_SPRITE);
         sprAPos = GLES20.glGetAttribLocation(progSprite, "aPos");
@@ -1355,12 +1406,41 @@ public final class VavGlRenderer {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboWorldId);
         GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
                 GLES20.GL_TEXTURE_2D, texWorldId, 0);
+
+        hasWorldDepth = false;
+        rboWorldDepthId = 0;
+        int[] rb = new int[1];
+        GLES20.glGenRenderbuffers(1, rb, 0);
+        if (rb[0] != 0) {
+            rboWorldDepthId = rb[0];
+            GLES20.glBindRenderbuffer(GLES20.GL_RENDERBUFFER, rboWorldDepthId);
+            GLES20.glRenderbufferStorage(GLES20.GL_RENDERBUFFER, GLES20.GL_DEPTH_COMPONENT16, FBO_SIZE, FBO_SIZE);
+            GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_DEPTH_ATTACHMENT,
+                    GLES20.GL_RENDERBUFFER, rboWorldDepthId);
+            GLES20.glBindRenderbuffer(GLES20.GL_RENDERBUFFER, 0);
+            int stWithDepth = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+            if (stWithDepth == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                hasWorldDepth = true;
+            } else {
+                GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_DEPTH_ATTACHMENT,
+                        GLES20.GL_RENDERBUFFER, 0);
+                GLES20.glDeleteRenderbuffers(1, new int[] { rboWorldDepthId }, 0);
+                rboWorldDepthId = 0;
+            }
+        }
         int status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
         if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
             throw new IllegalStateException("World FBO incomplete: 0x" + Integer.toHexString(status));
         }
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
         GLES20.glClearColor(0f, 0f, 0f, 0f);
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        if (hasWorldDepth) {
+            GLES20.glDepthMask(true);
+            GLES20.glClearDepthf(1.0f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
+        } else {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
     }
 
@@ -1384,7 +1464,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.8";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.9";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

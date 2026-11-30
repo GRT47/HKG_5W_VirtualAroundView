@@ -48,12 +48,13 @@
     {
       "key": "camera_latency_ms",
       "type": "choice",
-      "default": "120",
+      "default": "60",
       "title": "Camera-to-CAN latency compensation",
       "options": [
         { "value": "0", "title": "0 ms" },
-        { "value": "60", "title": "60 ms" },
-        { "value": "120", "title": "120 ms (Default)" },
+        { "value": "30", "title": "30 ms" },
+        { "value": "60", "title": "60 ms (Default)" },
+        { "value": "120", "title": "120 ms" },
         { "value": "200", "title": "200 ms" },
         { "value": "350", "title": "350 ms" }
       ]

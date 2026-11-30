@@ -186,6 +186,7 @@ public final class HostTests {
         testVavCalibrationProjection();
         testVavMeshAndToroidalGeometry();
         testOdometrySyntheticAndTroughReversal();
+        testOdometryHighTroughAndPlateauReversal();
         testRun3HscanOdometryReplay();
         testBootLoggerAndSessionIds();
         testPerfMetricsInstrumentation();
@@ -211,10 +212,36 @@ public final class HostTests {
             float uN = fuse.vertices[b + 2];
             float vN = fuse.vertices[b + 3];
             float alpha = fuse.vertices[b + 4];
+            float qDepth = fuse.vertices[b + 6];
             check(uN >= 0.0f && uN <= 1.0f, "fuse uN in [0,1]");
             check(vN >= 0.0f && vN <= 1.0f, "fuse vN in [0,1]");
-            check(alpha >= 0.0f && alpha <= 0.861f, "fuse alpha in [0,0.86]");
+            check(alpha >= 0.0f && alpha <= 0.921f, "fuse alpha in [0,0.92]");
+            check(qDepth >= 0.079f && qDepth <= 0.991f, "fuse qDepth in [0.08,0.99]");
         }
+        // Verify qDepth sweet spot near (-0.866 - 0.58, 0) beats far edge & bumper edge
+        int cols = VavMesh.FUSE_NY + 1;
+        float sweetDepth = 1.0f;
+        float farDepth = 0.0f;
+        float nearDepth = 0.0f;
+        for (int i = 0; i <= VavMesh.FUSE_NX; i++) {
+            int jMid = VavMesh.FUSE_NY / 2;
+            int b = (i * cols + jMid) * VavMesh.FUSE_FLOATS_PER_VERT;
+            double dBeh = VavCalibration.CAM_X - fuse.vertices[b];
+            float qd = fuse.vertices[b + 6];
+            if (Math.abs(dBeh - 0.58) < 0.25 && qd < sweetDepth) {
+                sweetDepth = qd;
+            }
+            if (dBeh > 1.70 && fuse.vertices[b + 4] > 0.0f && qd > farDepth) {
+                farDepth = qd;
+            }
+            if (dBeh < 0.28 && fuse.vertices[b + 4] > 0.0f && qd > nearDepth) {
+                nearDepth = qd;
+            }
+        }
+        check(sweetDepth < 0.20f, "fuse qDepth sweet spot < 0.20, got " + sweetDepth);
+        check(farDepth > 0.70f, "fuse qDepth far edge > 0.70, got " + farDepth);
+        check(nearDepth > 0.45f, "fuse qDepth bumper edge > 0.45, got " + nearDepth);
+
         for (int i = 0; i < wedge.vertexCount; i++) {
             int b = i * VavMesh.WEDGE_FLOATS_PER_VERT;
             float uN = wedge.vertices[b + 2];
@@ -222,7 +249,7 @@ public final class HostTests {
             float alpha = wedge.vertices[b + 4];
             check(uN >= 0.0f && uN <= 1.0f, "wedge uN in [0,1]");
             check(vN >= 0.0f && vN <= 1.0f, "wedge vN in [0,1]");
-            check(alpha >= 0.0f && alpha <= 0.551f, "wedge alpha in [0,0.55]");
+            check(alpha >= 0.0f && alpha <= 0.821f, "wedge alpha in [0,0.82]");
         }
 
         // Verify all emitted triangles have interior content and low midpoint projection error
@@ -352,6 +379,74 @@ public final class HostTests {
         odom.poseAt(2900L, p1);
         check(p1.x < xAtTrough - 0.35, "reverse after trough decreases x & poseAt interpolates");
         System.out.println("HostTests: calibration + odometry unit checks OK");
+    }
+
+    private static void testOdometryHighTroughAndPlateauReversal() {
+        OdometryTracker.Pose p = new OdometryTracker.Pose();
+
+        // 1) 20261130_230529.mp4 failure pattern: rolling D -> R shift with trough at 0.50 kph (> 0.40!)
+        OdometryTracker o1 = new OdometryTracker();
+        CanSignals.Snapshot s1 = new CanSignals.Snapshot();
+        s1.gear = 5;
+        s1.sasDeg = 0.0;
+        double[] dSpds = { 0.1, 1.0, 1.3 };
+        for (int i = 0; i < dSpds.length; i++) {
+            s1.whlRl = s1.whlRr = dSpds[i];
+            o1.onTelemetry(CanSignals.FN_WHL_SPD11, s1, i * 250L);
+        }
+        s1.gear = 7;
+        double[] rSpds = { 1.3, 0.9, 0.6, 0.5, 1.0, 1.7, 1.6, 1.1 };
+        double xPeak = 0.0;
+        for (int i = 0; i < rSpds.length; i++) {
+            s1.whlRl = s1.whlRr = rSpds[i];
+            o1.onTelemetry(CanSignals.FN_WHL_SPD11, s1, 750L + i * 250L);
+            o1.latest(p);
+            if (p.x > xPeak) xPeak = p.x;
+        }
+        o1.latest(p);
+        check(p.x < xPeak - 0.15, "0.5 kph trough rebound reverses direction instead of staying locked: peak=" + xPeak + " end=" + p.x);
+
+        // 2) Niro EV low-speed reversal plateau (0.28 -> 0.25 kph held >= 220ms before bounce)
+        OdometryTracker o2 = new OdometryTracker();
+        CanSignals.Snapshot s2 = new CanSignals.Snapshot();
+        s2.gear = 5;
+        s2.sasDeg = 0.0;
+        s2.whlRl = s2.whlRr = 1.0;
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1000L);
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1200L);
+        s2.gear = 7;
+        s2.whlRl = s2.whlRr = 0.28;
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1300L);
+        s2.whlRl = s2.whlRr = 0.25;
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1400L);
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1550L); // lowDur=250ms >= 220ms -> flip
+        o2.latest(p);
+        double xAtFlip = p.x;
+        s2.whlRl = s2.whlRr = 1.2;
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1750L);
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1950L);
+        o2.latest(p);
+        check(p.x < xAtFlip - 0.05, "0.25 kph 250ms plateau flips to reverse cleanly: flip=" + xAtFlip + " after=" + p.x);
+
+        // 3) Hard anti-lock safety timeout (1800ms) even if speed stays non-decreasing at 0.9 kph
+        OdometryTracker o3 = new OdometryTracker();
+        CanSignals.Snapshot s3 = new CanSignals.Snapshot();
+        s3.gear = 5;
+        s3.sasDeg = 0.0;
+        s3.whlRl = s3.whlRr = 0.9;
+        o3.onTelemetry(CanSignals.FN_WHL_SPD11, s3, 0L);
+        s3.gear = 7;
+        for (int i = 1; i <= 10; i++) {
+            o3.onTelemetry(CanSignals.FN_WHL_SPD11, s3, i * 300L);
+        }
+        o3.latest(p);
+        double xEnd3 = p.x;
+        s3.whlRl = s3.whlRr = 0.9;
+        o3.onTelemetry(CanSignals.FN_WHL_SPD11, s3, 3300L);
+        o3.onTelemetry(CanSignals.FN_WHL_SPD11, s3, 3600L);
+        o3.latest(p);
+        check(p.x < xEnd3, "1800ms safety timeout breaks monotonic wrong-sign lock: before=" + xEnd3 + " after=" + p.x);
+        System.out.println("HostTests: high-trough + plateau + timeout odometry checks OK");
     }
 
     private static void testRun3HscanOdometryReplay() throws Exception {

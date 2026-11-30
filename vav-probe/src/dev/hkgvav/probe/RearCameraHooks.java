@@ -103,7 +103,7 @@ public final class RearCameraHooks {
         BootLogger.installCrashFlushHandler();
         syncFileLogging(mod);
         setCameraActiveFlag(false);
-        logBoot("RearCameraHooks.install v0.5.8 in " + app.packageName + " (" + app.processName + ")");
+        logBoot("RearCameraHooks.install v0.5.9 in " + app.packageName + " (" + app.processName + ")");
 
         if (sharedHscan == null) {
             HscanTelemetry hs = new HscanTelemetry();
@@ -1090,7 +1090,7 @@ public final class RearCameraHooks {
         cfg.previewSize = mod.settingString("preview_size", "720x480");
         cfg.layoutMode = mod.settingString("layout_mode", "split_1140_640");
         cfg.overlayLayer = mod.settingString("overlay_layer", "rear_camera");
-        cfg.cameraLatencyMs = parseIntSafe(mod.settingString("camera_latency_ms", "120"), 120);
+        cfg.cameraLatencyMs = parseIntSafe(mod.settingString("camera_latency_ms", "60"), 60);
         cfg.previewFormat = mod.settingString("preview_format", "default");
         cfg.liveRearWedge = mod.settingBoolean("live_rear_wedge", true);
         cfg.showHudBadge = mod.settingBoolean("show_hud_badge", true);
