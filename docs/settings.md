@@ -1,0 +1,50 @@
+[홈 (README)](../README.md) · [설치 · 빌드](install.md) · **설정 가이드** · [시뮬레이션](simulation.md) · [변경 이력](changelog.md)
+
+---
+
+# 모듈 설정 가이드 (`vav-probe/settings.json`)
+
+## 1. 기본 동작 및 화면 구성
+
+| 키 | 기본값 | 선택지 / 설명 |
+|---|---|---|
+| `capture_mode` | `vav_live_gl` | 동작 모드 (`vav_live_gl` 권장, `camera_api_replace`, `rearcam_id1_gl`, `telemetry_only`) |
+| `layout_mode` | `split_1140_640` | 분할화면 레이아웃 (`split_1140_640`: `1140x720 + 640x720` 좌측 순정 버튼 유지 / `fullscreen_split`: `1280x720 + 640x720` 전체화면) |
+| `overlay_layer` | `rear_camera` | 윈도우 레이어 (`rear_camera` + `SplitScreenGuard` 권장 / `above_split`: `2045`/`2046` 시도 후 `2035` 폴백) |
+| `preview_size` | `720x480` | 카메라 해상도 (`720x480` 네이티브 NTSC 권장, `640x480`, `1280x720`, `default`) |
+| `preview_format` | `default` | 카메라 픽셀 포맷 (`default`/`yuy2`: YUY2 권장 / `nv21`, `yv12`: Gen5W 화면 깨짐 진단 전용) |
+| `show_hud_badge` | `true` | 라이브 FPS / 기어 / 속도 / 조향각 및 P1 계측(`A/R/D/F/N`) GL HUD 배지 표시 |
+
+---
+
+## 2. 어라운드뷰 보정 및 안전
+
+| 키 | 기본값 | 선택지 / 설명 |
+|---|---|---|
+| `camera_latency_ms` | `60` | 카메라-CAN 지연 보정 (`0`, `30`, `60`, `120`, `200`, `350` ms) |
+| `live_rear_wedge` | `true` | 후방 범퍼 직후 라이브 바닥 스트립 합성 |
+| `enable_hscan` | `true` | `hscan_mux` 실시간 차속·조향각·기어 오도메트리 수신 |
+| `auto_fallback` | `true` | 3.0초 내 프레임 미수신 시 순정 Direct Display 자동 복귀 |
+
+---
+
+## 3. 실험적 기능 및 진단 · 테스트
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `record_video` | `false` | 후진 시 좌측 카메라 + 우측 어라운드뷰 합성 `.mp4` USB 녹화 (실험적, 기본 off) |
+| `debug_logging` | `false` | 세션 디렉터리/CSV/리포트/`.done` 기록 및 USB 동기화 활성화 (P1 계측 수집 시 `true`) |
+| `force_fallback_test` | `false` | 1.0초 스트리밍 후 강제 순정 Direct Display 폴백 전환 검증용 테스트 토글 |
+
+> **참고 (`record_video`)**: Gen5W Android 4.4.2 `OMX.google.h264.encoder` `encodeLoop()` `IllegalStateException` 수정 전이므로 현재 실험 기능이며 일상 주행에서는 기본값 `false` 유지를 권장합니다.
+
+---
+
+## 4. 진단 녹화기 전용 옵션 (`camera_api_replace` / `rearcam_id1_gl` 모드 전용)
+
+| 키 | 기본값 | 선택지 / 설명 |
+|---|---|---|
+| `target_fps` | `10` | 프레임 덤프 FPS (`5`, `10`, `15`) |
+| `max_duration_sec` | `90` | 최대 녹화 시간 (`30`, `60`, `90`, `120` sec) |
+| `max_session_mb` | `40` | 세션 최대 용량 (`20`, `40`, `80` MB) |
+| `dump_raw_frames` | `true` | 초기 무손실 RAW 프레임 3장 저장 |

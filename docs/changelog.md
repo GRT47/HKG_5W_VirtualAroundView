@@ -1,0 +1,82 @@
+[홈 (README)](../README.md) · [설치 · 빌드](install.md) · [설정 가이드](settings.md) · [시뮬레이션](simulation.md) · **변경 이력**
+
+---
+
+# 버전별 변경 이력
+
+## v0.5.9 — 어라운드뷰 화질·방향 보정
+
+- **주행 중 `D <-> R` 변속 반대 방향 스크롤 고착 해소 (`OdometryTracker`)**:
+  - 기존 `prevVKph <= 0.40 kph` 상한 조건을 제거하고, 완전 정차(`<= 0.18 kph`), 속도 저점 반등(속도 상한 없음), `0.35 kph` 이하 저속 반전 정체(`>= 220 ms`), `1,800 ms` 안전 타임아웃을 결합해 `0.5 kph` 등 높은 최저속도 변속에서도 진행 부호가 즉시 전환됩니다.
+- **`1024x1024` + `GL_DEPTH_COMPONENT16` 화질 보호 FBO (`VavMesh` + `VavGlRenderer`)**:
+  - 월드 FBO 해상도를 `512x512` -> `1024x1024` (`72.7 px/m`)로 4배 확대하고, 정점별 화질 깊이(`qDepth`, `dBeh=0.58 m` 부근 최적) 기반 하드웨어 깊이 테스트로 근거리 선명 픽셀이 원거리 흐린 프레임·3D 차체에 덮이지 않도록 보호합니다.
+  - 퓨즈 범위(`dBeh 0.16~2.05 m`, `|y| <= 1.95 m`)와 직후방 라이브 웨지(`0.16~0.85 m`, `alpha=0.82`)를 다듬어 이중상 잔상과 외곽 3D 번짐을 줄이고, `SurfaceTexture.getTimestamp()` 기반 포즈 매칭 + `camera_latency_ms` 기본값을 `60 ms`로 조정했습니다.
+- **2단계 가이드라인 마스킹**:
+  - 빨강·파랑 가이드라인 및 테두리는 타이트 스텝으로 무조건 제거하고, 노랑만 넓은 스텝(`2.2x`)으로 블록 판별(`ySolid`)을 수행해 `~10 px` 노란 가이드라인은 지우되 **`~45 px` 노란 스토퍼·주황 바닥 마킹은 보존**합니다.
+
+---
+
+## v0.5.7 ~ v0.5.8 — 토글형 USB 녹화 (실험적)
+
+- `record_video` 토글(기본 `false`), `RecordingPolicy`, `VavVideoRecorder`, `sync-probe.sh` `recordings/*.mp4` USB 이동을 추가했습니다.
+- **알려진 제한**: Gen5W Android 4.4.2 `OMX.google.h264.encoder` `encodeLoop()` `IllegalStateException` 수정 전이므로 현재 실험 기능이며 일상 주행에서는 기본값 `false` 유지를 권장합니다.
+
+---
+
+## v0.5.5 ~ v0.5.6 — P3 초고속 진입 & `YUY2` 포맷 확정
+
+- `VavGlEngine`: 영속 `EGL14` 컨텍스트·셰이더·월드 FBO를 부팅 시 사전 워밍(`354 ms`)하고 매 세션 재사용(`13~14 ms`)합니다.
+- `gear_r_preopen` + `ty=2045` 오버레이: `VCU1 gear=7` 감지 즉시 선행 오픈 후 순정 `RearCamera.open()` 무중단 인계로 실차 **`gearR -> firstRender = 652 ms`**를 달성했습니다(순정 `open() 1,259 ms`보다 `-607 ms` 빠름).
+- `tcc_cam` WDMA 실차 검증에 따라 `YUY2` 포맷을 고정했습니다(재시도도 `YUY2` 전용; `NV21`/`YV12`는 진단 전용).
+
+---
+
+## v0.5.4 — P2 30fps 단일 패리티 및 미세 버벅임 제거
+
+- `FramePacer` 30fps 단일 필드 패리티 고정 + 매 프레임 `updateTexImage()` 즉시 drain (`BufferQueue` 정체 방지)
+- `SurfaceTexture` 콜백 전용 `HandlerThread("vav-st-cb")` 오프로드, `CanSignals.snapshotInto()` 핫패스 무할당, `MIN_FUSE_INTERVAL_MS=60`, `GLSurfaceView` -> `SurfaceView` + FBO `glClear` 최적화
+
+### 실차 검증 (`v0.5.2` -> `v0.5.4`)
+
+| 항목 | `v0.5.2` | `v0.5.4` |
+|---|---|---|
+| `st_ts_dt` `b20_40` (`b10_20`) | `26.0%` | `96.4%` (`b10_20 0%`) |
+| `draw_nonfuse` p50 | `11.91 ms` | `3.19 ms` |
+| `draw_fuse` p50 | `13.26 ms` | `3.64 ms` |
+| `SurfaceFlinger queued-frames` | `3` | `0` |
+| 커널 `SKIPPED FRAME` / `GC_FOR_ALLOC` | — | `0` / `0` |
+
+---
+
+## v0.5.2 — P1 실차 성능·지연 계측
+
+- `PerfMetrics` (핫 패스 제로 할당): 프레임 도착/렌더/드롭 카운트, `onDrawFrame` fuse vs non-fuse 시간 및 렌더 간격 p50/p95/p99를 계측합니다.
+- `SurfaceTexture.getTimestamp()` 클럭 도메인 및 프레임 간격 버킷(`10-20ms` vs `20-40ms`)을 계측합니다.
+- 상시 `sharedHscan` 기반 `VCU1 gear=7` -> `RearCamera.open` -> `Camera.open` -> 첫 프레임 -> `onDrawFrame` 진입 타임라인을 계측합니다(`vav_live_gl`·`telemetry_only` 모두 지원).
+- YUY2 vs NV21 포맷 시도/재시도 통계, GC/힙/`logcat` 스냅샷(`gc_logcat.txt`), `dumpsys SurfaceFlinger` 직접 + `.sf_req` 루트 폴백 수집을 추가했습니다.
+- HUD 실시간 계측(`A/R/D/F/N`) 및 `probe_boot.log` 1줄 요약(`P1_SUM`)을 출력합니다.
+
+---
+
+## v0.5.1 — P0 안정화·안전성·USB I/O 경량화
+
+- `VavLiveGlBridge.stop()` 종료 순서를 재정렬(즉시 `View.INVISIBLE` -> `Camera.stopPreview()/release()` 선행 -> `onPause()`/`SurfaceTexture.release()`/`removeViewImmediate()`)하고 `awaitCameraClosed(1500)` 동기화 + 1회 재시도로 `cam.release()` 행 및 순정 복귀 레이스를 차단했습니다.
+- `RearCamera.Parameters` 캐시(`cachedStockParams`)로 폴백 시 `getParameters()` 실패를 방지하고, 기본 `capture_mode`를 `vav_live_gl`로 통일했습니다.
+- `BootLogger` 비동기 큐(용량 512, `UncaughtExceptionHandler` 크래시 flush)와 밀리초·시퀀스 세션 디렉터리명(`-SSS-NNN`)을 적용했습니다.
+- `debug_logging`(기본 `false`, 세션 CSV/리포트/USB 동기화 토글) 및 `force_fallback_test`(기본 `false`, 1.0초 후 순정 폴백 강제 검증) 설정을 추가했습니다.
+- `sync-probe.sh`: `renice 19` + `ionice idle`, `.camera_active` PID 감시 중 USB 복사 유예, `hmgapid usb` `/VAV_PROBE` 경로 정규화, 변경 감지 복사 적용 및 5초 heartbeat 복사를 제거했습니다.
+
+---
+
+## v0.5.0 — 초기 릴리즈 주요 특징
+
+- **사전 투영 BEV 메쉬 (`VavMesh`) 기반 고속 GPU 렌더링**:
+  - 차량-지면-카메라 역투영(Kannala-Brandt 어안 왜곡 + 외부 파라미터)과 무게 가중치를 `24x28` / `16x20` 비균일 정점 메쉬로 사전 계산해 Mali-400 MP2 프래그먼트 셰이더에서 모든 `atan`/`sqrt`/`exp` 연산을 제거했습니다.
+  - 차량 중심(`+0.70 m`) 기준 `512x512` 토로이달 월드 FBO(`14.08 m x 14.08 m`, `0.22 m/cell`)와 경량 후방 라이브 웨지 분리 패스로 GPU 대역폭을 크게 낮췄습니다.
+  - `FrameLayout`/`TextView` 반투명 오버드로우를 제거하고 `RGB_565`(`depth=0, stencil=0`) `GLSurfaceView`를 직접 `WindowManager`에 등록하며, HUD 배지는 GL 텍스처(`texSubImage2D`, `250 ms` 주기)로 그립니다.
+- **빠른 후방카메라 진입·이탈 전환**:
+  - `RearCamera.stopPreview()`/`release()` 훅에 `param.thisObject == activeCamera` 가드를 적용해 이전 세션 인스턴스 GC 파이널라이저가 활성 세션을 조기 종료하던 문제를 수정했습니다.
+  - `Camera(0)` 오픈과 EGL/GL 초기화를 병렬 실행(`CAMERA_HW_LOCK` 직렬화)하고, 차종 스프라이트·메쉬를 앱 로드 시 사전 워밍(`prewarmAsync`)하며, `vav_live_gl` 핫 패스에서 동기 진단·로그 덤프 블로킹을 제거했습니다.
+- **`D <-> R` 변속 중 분할화면 가림 억제 (`SplitScreenGuard`)**:
+  - VAV 활성 중 `com.hkmc.split.manager.SplitScreenManager`를 억제하고 변속 시 재표시 요청 훅 차단 및 상태 감시로 우측 분할화면 미디어/위젯이 어라운드뷰를 덮지 않도록 방지하며, 종료 `200 ms` 후 기존 사용자 설정을 복원합니다.
+- **네이티브 NTSC `720x480` 기본 해상도** 및 `3.0s` 무프레임 시 순정 Direct Display 자동 폴백(`auto_fallback`) 지원.
