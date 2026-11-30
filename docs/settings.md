@@ -36,7 +36,7 @@
 | `debug_logging` | `false` | 세션 디렉터리/CSV/리포트/`.done` 기록 및 USB 동기화 활성화 (P1 계측 수집 시 `true`) |
 | `force_fallback_test` | `false` | 1.0초 스트리밍 후 강제 순정 Direct Display 폴백 전환 검증용 테스트 토글 |
 
-> **참고 (`record_video`)**: Gen5W Android 4.4.2 `OMX.google.h264.encoder` `encodeLoop()` `IllegalStateException` 수정 전이므로 현재 실험 기능이며 일상 주행에서는 기본값 `false` 유지를 권장합니다.
+> **참고 (`record_video`)**: `v0.5.9`에 KitKat `OMX.google.h264.encoder` (`AVC_LEVEL2` `396` MB) 수정(`512x192` 이하 프로파일 사다리·비동기 오류 프로브·지연 `MediaMuxer` 시작)이 반영되었으며, 기본값은 `false`이고 실차 `.mp4` 저장 검증 대기 중입니다.
 
 ---
 

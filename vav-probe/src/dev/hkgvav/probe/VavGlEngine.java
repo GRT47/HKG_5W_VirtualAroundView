@@ -698,6 +698,8 @@ public final class VavGlEngine {
                             detachEncoderOnGlThread("gen_inactive");
                         } else if (rec.isDurationExceeded(nowMs)) {
                             detachEncoderOnGlThread("max_duration");
+                        } else if (!rec.isActive()) {
+                            detachEncoderOnGlThread("encoder_stopped");
                         } else {
                             long nowNs = System.nanoTime();
                             if (rec.shouldAcceptFrame(nowNs)) {

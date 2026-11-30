@@ -7,7 +7,9 @@ import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.os.Process;
 import android.os.SystemClock;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -28,12 +30,15 @@ public final class VavVideoRecorder {
     private static final int FMT_NV12 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
     private static final long IN_DEQUEUE_TIMEOUT_US = 20_000L;
     private static final long OUT_EOS_TIMEOUT_US = 50_000L;
+    private static final long STARTUP_PROBE_WAIT_US = 80_000L;
     private static final long VENC_WAIT_TIMEOUT_MS = 1500L;
     private static final long EOS_WAIT_TIMEOUT_MS = 1800L;
+    private static final long LOGCAT_DIAG_COOLDOWN_MS = 10_000L;
 
     private static final Object VENC_LOCK = new Object();
     private static boolean vencBusy;
     private static boolean loggedCodecsOnce;
+    private static long lastCodecDiagMs;
 
     private static final class CodecCandidate {
         final String name;
@@ -53,6 +58,9 @@ public final class VavVideoRecorder {
     private final File finalFile;
 
     private MediaCodec codec;
+    private ByteBuffer[] initialInBufs;
+    private ByteBuffer[] initialOutBufs;
+    private MediaFormat pendingOutputFormat;
     private MediaMuxer muxer;
     private int width;
     private int height;
@@ -149,6 +157,7 @@ public final class VavVideoRecorder {
         }
 
         boolean handoffToWorker = false;
+        boolean logCodecDiagOnFail = false;
         try {
             if (!session.isActive()) {
                 return false;
@@ -160,14 +169,10 @@ public final class VavVideoRecorder {
                 return false;
             }
 
-            int[][] profiles = new int[][] {
-                    { RecordingPolicy.DEFAULT_WIDTH, RecordingPolicy.DEFAULT_HEIGHT, RecordingPolicy.DEFAULT_BITRATE },
-                    { RecordingPolicy.FALLBACK_WIDTH, RecordingPolicy.FALLBACK_HEIGHT, RecordingPolicy.FALLBACK_BITRATE }
-            };
-
             StringBuilder errs = new StringBuilder();
             for (int c = 0; c < candidates.size() && codec == null; c++) {
                 CodecCandidate cand = candidates.get(c);
+                int[][] profiles = RecordingPolicy.encoderProfiles(cand.isSoftware);
                 for (int p = 0; p < profiles.length && codec == null; p++) {
                     int w = profiles[p][0];
                     int h = profiles[p][1];
@@ -189,14 +194,54 @@ public final class VavVideoRecorder {
                             stage = "start";
                             mc.start();
 
+                            stage = "probe_bufs";
+                            ByteBuffer[] probedIn = mc.getInputBuffers();
+                            ByteBuffer[] probedOut = mc.getOutputBuffers();
+                            int minYuvBytes = w * h * 3 / 2;
+                            if (probedIn == null || probedIn.length == 0 || probedOut == null || probedOut.length == 0
+                                    || probedIn[0] == null || probedIn[0].capacity() < minYuvBytes) {
+                                int cap = (probedIn != null && probedIn.length > 0 && probedIn[0] != null)
+                                        ? probedIn[0].capacity() : -1;
+                                throw new IllegalStateException("bad_bufs inLen="
+                                        + (probedIn != null ? probedIn.length : -1)
+                                        + " outLen=" + (probedOut != null ? probedOut.length : -1)
+                                        + " cap=" + cap + "<" + minYuvBytes);
+                            }
+
+                            stage = "probe_async";
+                            MediaCodec.BufferInfo probeInfo = new MediaCodec.BufferInfo();
+                            MediaFormat probedOutFmt = null;
+                            for (int attempt = 0; attempt < 6; attempt++) {
+                                long waitUs = (attempt == 0) ? STARTUP_PROBE_WAIT_US : 0L;
+                                int outIdx = mc.dequeueOutputBuffer(probeInfo, waitUs);
+                                if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                                    break;
+                                } else if (outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
+                                    probedOut = mc.getOutputBuffers();
+                                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                    probedOutFmt = mc.getOutputFormat();
+                                } else if (outIdx >= 0) {
+                                    mc.releaseOutputBuffer(outIdx, false);
+                                }
+                            }
+                            if (probedOutFmt == null) {
+                                ByteBuffer[] sanityIn = mc.getInputBuffers();
+                                if (sanityIn == null || sanityIn.length == 0) {
+                                    throw new IllegalStateException("post_probe_inbufs_empty");
+                                }
+                            }
+
                             this.codec = mc;
+                            this.initialInBufs = probedIn;
+                            this.initialOutBufs = probedOut;
+                            this.pendingOutputFormat = probedOutFmt;
                             this.width = w;
                             this.height = h;
                             this.colorFormat = colorFmt;
                             this.semiPlanar = (colorFmt == FMT_NV12);
                             this.codecName = cand.name;
                         } catch (Throwable t) {
-                            if (errs.length() < 400) {
+                            if (errs.length() < 600) {
                                 if (errs.length() > 0) errs.append("; ");
                                 errs.append(cand.name).append('@').append(w).append('x').append(h)
                                         .append("/fmt").append(colorFmt).append('(').append(stage).append("):")
@@ -206,6 +251,7 @@ public final class VavVideoRecorder {
                                 }
                             }
                             if (mc != null) {
+                                try { mc.stop(); } catch (Throwable ignored) {}
                                 try { mc.release(); } catch (Throwable ignored) {}
                             }
                         }
@@ -216,6 +262,7 @@ public final class VavVideoRecorder {
             if (this.codec == null) {
                 BootLogger.logAlways("vav_rec open_err: " + errs);
                 session.addEvent("vav_rec_open_err");
+                logCodecDiagOnFail = true;
                 return false;
             }
 
@@ -246,8 +293,9 @@ public final class VavVideoRecorder {
             handoffToWorker = true;
 
             String startMsg = String.format(Locale.US,
-                    "vav_rec start file=%s codec=%s %dx%d@%dfps fmt=%d",
-                    finalFile.getName(), codecName, width, height, RecordingPolicy.DEFAULT_FPS, colorFormat);
+                    "vav_rec start file=%s codec=%s %dx%d@%dfps fmt=%d earlyFmt=%s",
+                    finalFile.getName(), codecName, width, height, RecordingPolicy.DEFAULT_FPS,
+                    colorFormat, pendingOutputFormat != null);
             BootLogger.logAlways(startMsg);
             session.addEvent(startMsg);
             return true;
@@ -255,12 +303,16 @@ public final class VavVideoRecorder {
             BootLogger.logAlways("vav_rec prepare err: " + t);
             session.addEvent("vav_rec_prepare_err=" + t);
             cleanupFailedPrepare();
+            logCodecDiagOnFail = true;
             return false;
         } finally {
             if (!handoffToWorker) {
                 synchronized (VENC_LOCK) {
                     vencBusy = false;
                     VENC_LOCK.notifyAll();
+                }
+                if (logCodecDiagOnFail) {
+                    logCodecLogcatSnippetThrottled();
                 }
             }
         }
@@ -457,13 +509,22 @@ public final class VavVideoRecorder {
 
         boolean muxerOk = true;
         String errDetail = "";
+        String stage = "in_bufs";
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        ByteBuffer[] inBufs;
-        ByteBuffer[] outBufs;
+        ByteBuffer[] inBufs = this.initialInBufs;
+        ByteBuffer[] outBufs = this.initialOutBufs;
+        this.initialInBufs = null;
+        this.initialOutBufs = null;
 
         try {
-            inBufs = codec.getInputBuffers();
-            outBufs = codec.getOutputBuffers();
+            if (inBufs == null) {
+                stage = "in_bufs";
+                inBufs = codec.getInputBuffers();
+            }
+            if (outBufs == null) {
+                stage = "out_bufs";
+                outBufs = codec.getOutputBuffers();
+            }
 
             while (true) {
                 long framePtsUs = 0L;
@@ -490,14 +551,17 @@ public final class VavVideoRecorder {
 
                 if (hasFrame) {
                     RecordingPolicy.rgbaBottomUpToYuv420(workRgba, width, height, yuvBuf, semiPlanar);
+                    stage = "deq_in";
                     int inIdx = codec.dequeueInputBuffer(IN_DEQUEUE_TIMEOUT_US);
                     if (inIdx >= 0) {
                         ByteBuffer inBuf = inBufs[inIdx];
                         inBuf.clear();
                         if (inBuf.capacity() >= yuvBuf.length) {
                             inBuf.put(yuvBuf);
+                            stage = "q_in";
                             codec.queueInputBuffer(inIdx, 0, yuvBuf.length, framePtsUs, 0);
                         } else {
+                            stage = "q_in";
                             codec.queueInputBuffer(inIdx, 0, 0, framePtsUs, 0);
                             muxerOk = false;
                             errDetail = "inbuf_small:" + inBuf.capacity();
@@ -506,6 +570,7 @@ public final class VavVideoRecorder {
                     }
                 }
 
+                stage = "drain";
                 DrainResult dr = drainOutput(info, outBufs, 0L);
                 outBufs = dr.outBufs;
                 if (dr.error != null) {
@@ -520,40 +585,63 @@ public final class VavVideoRecorder {
 
             // Send EOS via byte-buffer input and drain remaining encoded frames
             if (muxerOk) {
-                boolean eosQueued = false;
-                for (int attempt = 0; attempt < 4 && !eosQueued; attempt++) {
-                    int inIdx = codec.dequeueInputBuffer(200_000L);
-                    if (inIdx >= 0) {
-                        ByteBuffer inBuf = inBufs[inIdx];
-                        inBuf.clear();
-                        long eosPts = Math.max(0L, lastSubmitPtsUs);
-                        codec.queueInputBuffer(inIdx, 0, 0, eosPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                        eosQueued = true;
-                    }
-                }
-                if (eosQueued) {
-                    if (eosDeadlineMs <= 0L) {
-                        eosDeadlineMs = SystemClock.uptimeMillis() + EOS_WAIT_TIMEOUT_MS;
-                    }
-                    while (SystemClock.uptimeMillis() < eosDeadlineMs) {
-                        DrainResult dr = drainOutput(info, outBufs, OUT_EOS_TIMEOUT_US);
-                        outBufs = dr.outBufs;
-                        if (dr.error != null) {
-                            muxerOk = false;
-                            errDetail = dr.error;
-                            break;
-                        }
-                        if (dr.sawEos) {
-                            break;
-                        }
+                if (submittedFrames <= 0) {
+                    if (errDetail.length() == 0) {
+                        errDetail = "no_frames";
                     }
                 } else {
-                    errDetail = "eos_in_timeout";
+                    boolean eosQueued = false;
+                    boolean sawEosEarly = false;
+                    for (int attempt = 0; attempt < 6 && !eosQueued && muxerOk; attempt++) {
+                        stage = "eos_deq_in";
+                        int inIdx = codec.dequeueInputBuffer(150_000L);
+                        if (inIdx >= 0) {
+                            ByteBuffer inBuf = inBufs[inIdx];
+                            inBuf.clear();
+                            long eosPts = Math.max(0L, lastSubmitPtsUs) + 1_000L;
+                            stage = "eos_q_in";
+                            codec.queueInputBuffer(inIdx, 0, 0, eosPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            eosQueued = true;
+                        } else {
+                            stage = "eos_drain";
+                            DrainResult preDr = drainOutput(info, outBufs, 10_000L);
+                            outBufs = preDr.outBufs;
+                            if (preDr.error != null) {
+                                muxerOk = false;
+                                errDetail = preDr.error;
+                                break;
+                            }
+                            if (preDr.sawEos) {
+                                sawEosEarly = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (muxerOk && eosQueued && !sawEosEarly) {
+                        if (eosDeadlineMs <= 0L) {
+                            eosDeadlineMs = SystemClock.uptimeMillis() + EOS_WAIT_TIMEOUT_MS;
+                        }
+                        while (SystemClock.uptimeMillis() < eosDeadlineMs) {
+                            stage = "eos_drain";
+                            DrainResult dr = drainOutput(info, outBufs, OUT_EOS_TIMEOUT_US);
+                            outBufs = dr.outBufs;
+                            if (dr.error != null) {
+                                muxerOk = false;
+                                errDetail = dr.error;
+                                break;
+                            }
+                            if (dr.sawEos) {
+                                break;
+                            }
+                        }
+                    } else if (muxerOk && !eosQueued && !sawEosEarly) {
+                        errDetail = "eos_in_timeout";
+                    }
                 }
             }
         } catch (Throwable t) {
             muxerOk = false;
-            errDetail = "loop:" + t;
+            errDetail = stage + ":" + t;
         } finally {
             running = false;
             stopping = true;
@@ -583,6 +671,10 @@ public final class VavVideoRecorder {
                 VENC_LOCK.notifyAll();
             }
 
+            if (!muxerOk) {
+                logCodecLogcatSnippetThrottled();
+            }
+
             session.setRecordingActive(false);
 
             long partBytes = partFile.exists() ? partFile.length() : 0L;
@@ -598,9 +690,9 @@ public final class VavVideoRecorder {
                         RecordingPolicy.STALE_PART_AGE_MS,
                         System.currentTimeMillis());
                 String msg = String.format(Locale.US,
-                        "vav_rec saved file=%s frames=%d sub=%d skip=%d bytes=%d codec=%s fmt=%d",
+                        "vav_rec saved file=%s frames=%d sub=%d skip=%d bytes=%d codec=%s %dx%d fmt=%d",
                         out.getName(), encodedFrames, submittedFrames, skippedBusyFrames,
-                        finalBytes, codecName, colorFormat);
+                        finalBytes, codecName, width, height, colorFormat);
                 BootLogger.logAlways(msg);
                 session.addEvent(msg);
             } else {
@@ -608,9 +700,9 @@ public final class VavVideoRecorder {
                     partFile.delete();
                 }
                 String msg = String.format(Locale.US,
-                        "vav_rec discarded file=%s frames=%d sub=%d skip=%d bytes=%d ok=%s abort=%s codec=%s fmt=%d err=%s",
+                        "vav_rec discarded file=%s frames=%d sub=%d skip=%d bytes=%d ok=%s abort=%s codec=%s %dx%d fmt=%d err=%s",
                         finalFile.getName(), encodedFrames, submittedFrames, skippedBusyFrames,
-                        partBytes, muxerOk, aborted, codecName, colorFormat, errDetail);
+                        partBytes, muxerOk, aborted, codecName, width, height, colorFormat, errDetail);
                 BootLogger.logAlways(msg);
                 session.addEvent(msg);
             }
@@ -641,15 +733,23 @@ public final class VavVideoRecorder {
                 return res;
             }
             if (idx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
-                res.outBufs = codec.getOutputBuffers();
+                try {
+                    res.outBufs = codec.getOutputBuffers();
+                } catch (Throwable t) {
+                    res.error = "out_bufs_chg:" + t;
+                    return res;
+                }
                 continue;
             }
             if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                if (!muxerStarted) {
+                try {
                     MediaFormat outFmt = codec.getOutputFormat();
-                    trackIndex = muxer.addTrack(outFmt);
-                    muxer.start();
-                    muxerStarted = true;
+                    if (!muxerStarted && pendingOutputFormat == null) {
+                        pendingOutputFormat = outFmt;
+                    }
+                } catch (Throwable t) {
+                    res.error = "out_fmt:" + t;
+                    return res;
                 }
                 continue;
             }
@@ -662,14 +762,26 @@ public final class VavVideoRecorder {
                 boolean isConfig = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
                 boolean isEos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
 
-                if (!isConfig && buf != null && info.size > 0 && muxerStarted) {
-                    long clampedUs = RecordingPolicy.clampMonotonicUs(info.presentationTimeUs, lastMuxPtsUs);
-                    lastMuxPtsUs = clampedUs;
-                    info.presentationTimeUs = clampedUs;
-                    buf.position(info.offset);
-                    buf.limit(info.offset + info.size);
-                    muxer.writeSampleData(trackIndex, buf, info);
-                    encodedFrames++;
+                if (!isConfig && buf != null && info.size > 0) {
+                    if (!muxerStarted) {
+                        if (pendingOutputFormat == null) {
+                            pendingOutputFormat = codec.getOutputFormat();
+                        }
+                        if (pendingOutputFormat != null) {
+                            trackIndex = muxer.addTrack(pendingOutputFormat);
+                            muxer.start();
+                            muxerStarted = true;
+                        }
+                    }
+                    if (muxerStarted) {
+                        long clampedUs = RecordingPolicy.clampMonotonicUs(info.presentationTimeUs, lastMuxPtsUs);
+                        lastMuxPtsUs = clampedUs;
+                        info.presentationTimeUs = clampedUs;
+                        buf.position(info.offset);
+                        buf.limit(info.offset + info.size);
+                        muxer.writeSampleData(trackIndex, buf, info);
+                        encodedFrames++;
+                    }
                 }
                 codec.releaseOutputBuffer(idx, false);
                 if (isEos) {
@@ -680,6 +792,56 @@ public final class VavVideoRecorder {
                 try { codec.releaseOutputBuffer(idx, false); } catch (Throwable ignored) {}
                 res.error = "write:" + t;
                 return res;
+            }
+        }
+    }
+
+    private static void logCodecLogcatSnippetThrottled() {
+        long nowMs = SystemClock.uptimeMillis();
+        synchronized (VENC_LOCK) {
+            if (nowMs - lastCodecDiagMs < LOGCAT_DIAG_COOLDOWN_MS && lastCodecDiagMs > 0L) {
+                return;
+            }
+            lastCodecDiagMs = nowMs;
+        }
+        java.lang.Process p = null;
+        BufferedReader br = null;
+        try {
+            p = Runtime.getRuntime().exec(new String[] {
+                    "logcat", "-d", "-v", "time",
+                    "SoftAVCEncoder:V", "ACodec:V", "OMXNodeInstance:V",
+                    "MediaCodec:V", "MPEG4Writer:V", "MediaMuxer:V", "*:S"
+            });
+            br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            List<String> tail = new ArrayList<String>(12);
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (tail.size() >= 12) {
+                    tail.remove(0);
+                }
+                tail.add(line);
+            }
+            if (!tail.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < tail.size(); i++) {
+                    String s = tail.get(i);
+                    if (sb.length() + s.length() + 1 > 1200) {
+                        break;
+                    }
+                    if (i > 0) sb.append('\n');
+                    sb.append(s);
+                }
+                if (sb.length() > 0) {
+                    BootLogger.logAlways("vav_rec_logcat:\n" + sb);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (br != null) {
+                try { br.close(); } catch (Throwable ignored) {}
+            }
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
             }
         }
     }

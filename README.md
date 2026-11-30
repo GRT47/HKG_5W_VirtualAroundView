@@ -30,6 +30,7 @@
 - **주행 중 `D <-> R` 변속 반대 방향 스크롤 고착 해소 (`OdometryTracker`)**: 완전 정차, 속도 상한 없는 저점 반등, 저속 반전 정체(`>= 220 ms`), `1,800 ms` 타임아웃을 결합해 `0.5 kph` 등 구름 변속에서도 진행 부호를 즉시 전환합니다.
 - **`1024x1024` + `GL_DEPTH_COMPONENT16` 화질 보호 FBO (`VavMesh` + `VavGlRenderer`)**: `qDepth` 하드웨어 깊이 테스트로 근거리 선명 픽셀을 보호하고 `SurfaceTexture.getTimestamp()` 포즈 매칭(`camera_latency_ms` 기본 `60 ms`)으로 이중상 잔상을 줄였습니다.
 - **2단계 가이드라인 마스킹**: 빨강·파랑 가이드라인 및 `~10 px` 노란 가이드라인은 제거하고 **`~45 px` 노란 스토퍼·주황 바닥 마킹은 보존**합니다.
+- **USB 녹화 KitKat 인코더 수정 (`VavVideoRecorder`)**: `OMX.google.h264.encoder` (`AVC_LEVEL2` `396` 매크로블록 한도)에 맞춘 소프트웨어 프로파일 사다리(`512x192` -> `480x192` -> `352x144` -> `320x128`), `prepare()` 비동기 오류 프로브 및 지연 `MediaMuxer` 시작을 반영했습니다.
 
 [전체 변경 이력 보기](docs/changelog.md) · [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)
 
@@ -41,4 +42,4 @@
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 3. NEMESIS 설치 및 소스 빌드 방법은 [상세 설치·빌드 가이드](docs/install.md)를 참고하세요.
 
-> **참고**: `record_video` USB 녹화 기능은 현재 실험적 단계이며 일상 주행에서는 기본값 `false` 유지를 권장합니다. 자세한 내용은 [설정 가이드](docs/settings.md)와 [변경 이력](docs/changelog.md)을 참고하세요.
+> **참고**: `record_video` USB 녹화 기능은 `v0.5.9`에 KitKat `OMX.google.h264.encoder` (`AVC_LEVEL2` `396` MB) 수정이 반영되었으며(기본값 `false`), 실차 `.mp4` 저장 검증 대기 중입니다. 자세한 내용은 [설정 가이드](docs/settings.md)와 [변경 이력](docs/changelog.md)을 참고하세요.

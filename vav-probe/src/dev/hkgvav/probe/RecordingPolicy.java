@@ -29,6 +29,18 @@ public final class RecordingPolicy {
     public static final int FALLBACK_HEIGHT = 192;
     public static final int FALLBACK_BITRATE = 800_000;
 
+    // KitKat SoftAVCEncoder (OMX.google.h264.encoder) caps ConversionTable at AVC_LEVEL2 (396 MBs).
+    public static final int SW_AVC_MAX_MACROBLOCKS = 396;
+    public static final int SW_PRIMARY_WIDTH = 512;
+    public static final int SW_PRIMARY_HEIGHT = 192;
+    public static final int SW_PRIMARY_BITRATE = 900_000;
+    public static final int SW_SAFE_WIDTH = 352;
+    public static final int SW_SAFE_HEIGHT = 144;
+    public static final int SW_SAFE_BITRATE = 500_000;
+    public static final int SW_MIN_WIDTH = 320;
+    public static final int SW_MIN_HEIGHT = 128;
+    public static final int SW_MIN_BITRATE = 400_000;
+
     public static final int DEFAULT_FPS = 10;
     public static final int I_FRAME_INTERVAL_SEC = 2;
     public static final long MIN_FRAME_INTERVAL_NS = 95_000_000L;
@@ -40,6 +52,35 @@ public final class RecordingPolicy {
     private static final AtomicInteger CLIP_SEQ = new AtomicInteger(0);
 
     private RecordingPolicy() {
+    }
+
+    public static int macroblockCount(int width, int height) {
+        if (width <= 0 || height <= 0) {
+            return Integer.MAX_VALUE;
+        }
+        return ((width + 15) / 16) * ((height + 15) / 16);
+    }
+
+    public static boolean fitsSoftwareAvcLevel2(int width, int height) {
+        return width > 0 && height > 0
+                && (width % 16) == 0 && (height % 16) == 0
+                && macroblockCount(width, height) <= SW_AVC_MAX_MACROBLOCKS;
+    }
+
+    public static int[][] encoderProfiles(boolean isSoftware) {
+        if (isSoftware) {
+            return new int[][] {
+                    { SW_PRIMARY_WIDTH, SW_PRIMARY_HEIGHT, SW_PRIMARY_BITRATE },
+                    { FALLBACK_WIDTH, FALLBACK_HEIGHT, FALLBACK_BITRATE },
+                    { SW_SAFE_WIDTH, SW_SAFE_HEIGHT, SW_SAFE_BITRATE },
+                    { SW_MIN_WIDTH, SW_MIN_HEIGHT, SW_MIN_BITRATE }
+            };
+        }
+        return new int[][] {
+                { DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_BITRATE },
+                { SW_PRIMARY_WIDTH, SW_PRIMARY_HEIGHT, SW_PRIMARY_BITRATE },
+                { FALLBACK_WIDTH, FALLBACK_HEIGHT, FALLBACK_BITRATE }
+        };
     }
 
     /**

@@ -816,6 +816,36 @@ public final class HostTests {
                 RecordingPolicy.computeLiveCropSpan(1780 - 640, 720),
                 0.025, "480x192 live FOV crop matches 1780x720");
 
+        // 4a) KitKat SoftAVCEncoder AVC_LEVEL2 (396 MBs) guard & profile ladder
+        check(RecordingPolicy.macroblockCount(640, 256) == 640, "640x256 is 640 macroblocks");
+        check(!RecordingPolicy.fitsSoftwareAvcLevel2(640, 256), "640x256 exceeds KitKat 396 MB limit");
+        check(RecordingPolicy.macroblockCount(512, 192) == 384, "512x192 is 384 macroblocks");
+        check(RecordingPolicy.fitsSoftwareAvcLevel2(512, 192), "512x192 fits KitKat 396 MB limit");
+        check(RecordingPolicy.fitsSoftwareAvcLevel2(480, 192), "480x192 (360 MBs) fits KitKat limit");
+        check(RecordingPolicy.fitsSoftwareAvcLevel2(352, 144), "352x144 (198 MBs) fits KitKat limit");
+        check(RecordingPolicy.fitsSoftwareAvcLevel2(320, 128), "320x128 (160 MBs) fits KitKat limit");
+        check(!RecordingPolicy.fitsSoftwareAvcLevel2(500, 192), "non-multiple-of-16 width rejected");
+
+        int[][] swProfiles = RecordingPolicy.encoderProfiles(true);
+        check(swProfiles.length >= 4, "SW encoder profile ladder has >= 4 tiers");
+        for (int i = 0; i < swProfiles.length; i++) {
+            int pw = swProfiles[i][0];
+            int ph = swProfiles[i][1];
+            int pbr = swProfiles[i][2];
+            check(RecordingPolicy.fitsSoftwareAvcLevel2(pw, ph), "SW profile fits AVC_LEVEL2: " + pw + "x" + ph);
+            check(pbr > 0 && pbr <= 2_000_000, "SW profile bitrate within Level 2 cap: " + pbr);
+            int pVavW = RecordingPolicy.computeScaledVavWidth(pw, ph);
+            check(pVavW > 0 && pVavW < pw, "SW profile vavW in bounds: " + pVavW + " < " + pw);
+            float cropSpan = RecordingPolicy.computeLiveCropSpan(pw - pVavW, ph);
+            check(cropSpan > 0f && cropSpan <= 1.0f, "SW profile live crop span valid: " + cropSpan);
+        }
+        int[][] hwProfiles = RecordingPolicy.encoderProfiles(false);
+        check(hwProfiles.length >= 3
+                && hwProfiles[0][0] == RecordingPolicy.DEFAULT_WIDTH
+                && hwProfiles[0][1] == RecordingPolicy.DEFAULT_HEIGHT
+                && hwProfiles[0][2] == RecordingPolicy.DEFAULT_BITRATE,
+                "HW profile ladder starts at 640x256");
+
         // 4b) RGBA bottom-up to BT.601 YUV420 (I420 planar & NV12 semi-planar)
         byte[] rgba4x4 = new byte[4 * 4 * 4];
         int[][] rowCols = new int[][] {

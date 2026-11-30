@@ -13,13 +13,16 @@
   - 퓨즈 범위(`dBeh 0.16~2.05 m`, `|y| <= 1.95 m`)와 직후방 라이브 웨지(`0.16~0.85 m`, `alpha=0.82`)를 다듬어 이중상 잔상과 외곽 3D 번짐을 줄이고, `SurfaceTexture.getTimestamp()` 기반 포즈 매칭 + `camera_latency_ms` 기본값을 `60 ms`로 조정했습니다.
 - **2단계 가이드라인 마스킹**:
   - 빨강·파랑 가이드라인 및 테두리는 타이트 스텝으로 무조건 제거하고, 노랑만 넓은 스텝(`2.2x`)으로 블록 판별(`ySolid`)을 수행해 `~10 px` 노란 가이드라인은 지우되 **`~45 px` 노란 스토퍼·주황 바닥 마킹은 보존**합니다.
+- **USB 녹화 KitKat 인코더 수정 (`RecordingPolicy` + `VavVideoRecorder` + `VavGlEngine`)**:
+  - Android 4.4.2 KitKat `OMX.google.h264.encoder`(`SoftAVCEncoder`)의 `AVC_LEVEL2` `396` 매크로블록(`MaxFS`) 제한에 맞춰 소프트웨어 프로파일 사다리(`512x192` -> `480x192` -> `352x144` -> `320x128`)를 적용하고 `640x256` 초과 실패를 방지했습니다.
+  - `prepare()` 단계의 `80 ms` 비동기 `OMX_EventError` 프로브, 첫 인코딩 프레임 수신 후 `MediaMuxer.addTrack()/start()` 지연 시작, EOS 역압 교착 해소, stage 태그 오류 기록 및 쿨다운 제한 코덱 logcat 진단, 종료된 인코더 자동 분리를 추가했습니다(실차 `.mp4` 저장 검증 대기).
 
 ---
 
 ## v0.5.7 ~ v0.5.8 — 토글형 USB 녹화 (실험적)
 
 - `record_video` 토글(기본 `false`), `RecordingPolicy`, `VavVideoRecorder`, `sync-probe.sh` `recordings/*.mp4` USB 이동을 추가했습니다.
-- **알려진 제한**: Gen5W Android 4.4.2 `OMX.google.h264.encoder` `encodeLoop()` `IllegalStateException` 수정 전이므로 현재 실험 기능이며 일상 주행에서는 기본값 `false` 유지를 권장합니다.
+- **v0.5.8 상태**: `640x256` 설정에서 `OMX.google.h264.encoder` `encodeLoop()` `IllegalStateException`이 발생했으며 `v0.5.9`에서 수정되었습니다(실차 `.mp4` 검증 대기).
 
 ---
 
