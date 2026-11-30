@@ -64,10 +64,10 @@
       "default": "default",
       "title": "Camera pixel format",
       "options": [
-        { "value": "default", "title": "Auto (Camera Default + NV21 retry)" },
-        { "value": "nv21", "title": "NV21 (YUV420SP)" },
-        { "value": "yv12", "title": "YV12 (YUV420P)" },
-        { "value": "yuy2", "title": "YUY2 (YUV422I)" }
+        { "value": "default", "title": "YUY2 (Auto + YUY2 reopen retry, Recommended)" },
+        { "value": "yuy2", "title": "YUY2 (YUV422I)" },
+        { "value": "nv21", "title": "NV21 (Diagnostic only — corrupted on Gen5W)" },
+        { "value": "yv12", "title": "YV12 (Diagnostic only — corrupted on Gen5W)" }
       ]
     },
     {
@@ -87,6 +87,12 @@
       "type": "toggle",
       "default": true,
       "title": "Show live FPS / Gear / Speed / SAS HUD badge"
+    },
+    {
+      "key": "record_video",
+      "type": "toggle",
+      "default": false,
+      "title": "Record camera + around view to USB on reverse (.mp4)"
     },
     {
       "key": "debug_logging",

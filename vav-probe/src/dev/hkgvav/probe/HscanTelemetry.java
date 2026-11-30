@@ -19,7 +19,7 @@ public final class HscanTelemetry implements Runnable {
     }
 
     public interface GearTransitionListener {
-        void onGearRDetected(long uptimeMs);
+        void onGearChanged(int prevGear, int newGear, long uptimeMs);
     }
 
     private final HscanFramer framer;
@@ -33,7 +33,7 @@ public final class HscanTelemetry implements Runnable {
     private volatile long bytesRead;
     private volatile long lastDataMs;
     private volatile String lastError = "";
-    private int lastWatcherGear = -1;
+    private volatile int lastWatcherGear = -1;
     private Thread thread;
 
     public HscanTelemetry() {
@@ -47,13 +47,12 @@ public final class HscanTelemetry implements Runnable {
             public void onRecord(int fn, byte[] buf, int off, int len, long tMs) {
                 if ((fn & 0xFF) == CanSignals.FN_VCU1 && len >= 6) {
                     int gear = (buf[off + 1] >> 3) & 0x0F;
-                    if (gear != lastWatcherGear) {
+                    int prev = lastWatcherGear;
+                    if (gear != prev) {
                         lastWatcherGear = gear;
-                        if (gear == 7) {
-                            GearTransitionListener gl = gearListener;
-                            if (gl != null) {
-                                gl.onGearRDetected(tMs);
-                            }
+                        GearTransitionListener gl = gearListener;
+                        if (gl != null) {
+                            gl.onGearChanged(prev, gear, tMs);
                         }
                     }
                 }
@@ -96,6 +95,10 @@ public final class HscanTelemetry implements Runnable {
 
     public boolean isConnected() {
         return connected;
+    }
+
+    public int currentGear() {
+        return lastWatcherGear;
     }
 
     public long connects() {

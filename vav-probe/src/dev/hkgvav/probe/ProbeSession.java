@@ -35,6 +35,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         public String previewFormat = "default";
         public boolean liveRearWedge = true;
         public boolean showHudBadge = true;
+        public boolean recordVideo = false;
         public boolean autoFallback = true;
         public boolean debugLogging = false;
         public boolean forceFallbackTest = false;
@@ -105,6 +106,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     private volatile float liveFps;
     private volatile String activeCallbackKind = "none";
     private volatile boolean fallbackTriggered;
+    private volatile boolean recordingActive;
     private volatile String frame0Summary = "none";
     private volatile String stopReason = "";
     private volatile String systemDiag = "";
@@ -172,8 +174,8 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         this.active = true;
 
         addEvent(String.format(Locale.US,
-                "session_start mode=%s layout=%s layer=%s lat=%dms dbg=%s fps=%d maxDur=%ds maxSize=%dMB cam=%dx%d fmt=%d",
-                cfg.captureMode, cfg.layoutMode, cfg.overlayLayer, cfg.cameraLatencyMs, cfg.debugLogging, cfg.targetFps, cfg.maxDurationSec, cfg.maxSessionMb, this.width, this.height, this.format));
+                "session_start mode=%s layout=%s layer=%s lat=%dms dbg=%s rec=%s fps=%d maxDur=%ds maxSize=%dMB cam=%dx%d fmt=%d",
+                cfg.captureMode, cfg.layoutMode, cfg.overlayLayer, cfg.cameraLatencyMs, cfg.debugLogging, cfg.recordVideo, cfg.targetFps, cfg.maxDurationSec, cfg.maxSessionMb, this.width, this.height, this.format));
 
         if (!this.liveMode) {
             this.writerThread = new Thread(new Runnable() {
@@ -367,6 +369,14 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         this.perf.markFallbackTriggered();
     }
 
+    public void setRecordingActive(boolean active) {
+        this.recordingActive = active;
+    }
+
+    public boolean isRecordingActive() {
+        return recordingActive;
+    }
+
     public synchronized void dumpLogcatNow(String label) {
         if (!persistSession) {
             addEvent("logcat_dump(" + label + ") skipped_debug_off");
@@ -403,14 +413,15 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                 : 0.5 * (s.whlRl + s.whlRr);
         String sasStr = Double.isNaN(s.sasDeg) ? "---" : String.format(Locale.US, "%+.0f", s.sasDeg);
         if (liveMode && !fallbackTriggered) {
+            String recPrefix = recordingActive ? "REC | " : "";
             return String.format(Locale.US,
-                    "VAV 0.5.4 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f",
-                    perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
+                    "%sVAV 0.5.8 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f",
+                    recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
                     perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph);
         }
         String modeTag = shortModeTag();
         return String.format(Locale.US,
-                "VAV 0.5.4 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
+                "VAV 0.5.8 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
                 modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
@@ -743,7 +754,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.4 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.8 Report ===\n");
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');
         sb.append(String.format(Locale.US, "duration_ms=%d stop_reason=%s\n", durMs, stopReason));
         sb.append(String.format(Locale.US,

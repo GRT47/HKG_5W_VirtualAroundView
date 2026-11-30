@@ -190,6 +190,8 @@ public final class HostTests {
         testBootLoggerAndSessionIds();
         testPerfMetricsInstrumentation();
         testFramePacerAndCanZeroAlloc();
+        testPerfMetricsEarlyOpenAndPacerReuse();
+        testRecordingPolicyAndRetention();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
 
@@ -608,5 +610,203 @@ public final class HostTests {
         check(sInto.pas11Hex == sCopy.pas11Hex, "all-zero PAS11 reuses canonical interned string");
         checkClose(sInto.whlRl, sCopy.whlRl, 1e-6, "snapshotInto matches snapshot whlRl");
         System.out.println("HostTests: FramePacer + CanSignals zero-alloc OK");
+    }
+
+    private static void testPerfMetricsEarlyOpenAndPacerReuse() {
+        // 1) P3 early open + open() bypass: cam0 starts and receives firstAvail BEFORE rcStartIn/rcStartOut
+        PerfMetrics pm = new PerfMetrics();
+        pm.applyEntryMarks(1000L, 1200L, 1200L, -1L, -1L);
+        pm.markCam0OpenOk(1280L);
+        pm.markCam0StartOk(1350L, 20, false);
+        pm.markFirstAvail(1385L, false);
+        pm.applyEntryMarks(-1L, -1L, -1L, 1650L, 1660L);
+        pm.onRenderFrameStart(1665L, 1665000000L);
+        pm.onDrawFrameEnd(3500L, true);
+
+        String rep = pm.reportSection(3000L);
+        check(rep.contains("gearR=0 rcOpenIn=200 rcOpenOut=200 rcStartIn=650 rcStartOut=660 cam0OpenOk=280 cam0StartOk=350 firstAvail=385 firstRender=665"),
+                "P3 early-open timeline report: " + rep);
+        String sum = pm.oneLineBootSummary("vav_live_gl", 720, 480, 20, 3000L);
+        check(sum.contains("rToOpen=200 rToRend=665 openToRend=465 a1Ok=true retry=false"),
+                "P3 early-open summary: " + sum);
+
+        // 2) FramePacer.reset() clears counters across reused sessions and re-locks cleanly on session #2
+        FramePacer p = new FramePacer();
+        long t0 = 200000000000L;
+        long step59 = 16683333L;
+        for (int i = 0; i < 60; i++) {
+            p.markArrival();
+            p.takePending();
+            p.shouldRenderTimestamp(t0 + i * step59);
+        }
+        check(p.drainedFrames() == 60L && p.pacedSkips() == 30L, "session 1 drained=60 skips=30");
+
+        p.reset();
+        check(p.drainedFrames() == 0L && p.pacedSkips() == 0L && p.parityResyncs() == 0L && p.pendingCount() == 0,
+                "reset clears all FramePacer session counters");
+
+        long t1 = 300000000000L;
+        int s2Renders = 0;
+        for (int i = 0; i < 60; i++) {
+            p.markArrival();
+            p.takePending();
+            if (p.shouldRenderTimestamp(t1 + i * step59)) s2Renders++;
+        }
+        check(s2Renders == 30 && p.drainedFrames() == 60L && p.pacedSkips() == 30L && p.parityResyncs() == 0L,
+                "session 2 locks cleanly to 30fps after reset, renders=" + s2Renders);
+
+        // 3) anchorTimestamp keeps drained/skips counts while anchoring visible start phase
+        FramePacer pa = new FramePacer();
+        pa.recordDrainOnly();
+        pa.recordDrainOnly();
+        pa.anchorTimestamp(t1);
+        check(pa.drainedFrames() == 2L, "pre-window drains counted");
+        check(!pa.shouldRenderTimestamp(t1 + step59), "first odd field after visible anchor is skipped");
+        check(pa.shouldRenderTimestamp(t1 + 2 * step59), "next even field after visible anchor renders");
+
+        // 4) gear_r_preopen timeline: firstRender occurs BEFORE rcOpenIn/rcStartIn
+        PerfMetrics pPre = new PerfMetrics();
+        pPre.applyEntryMarks(1000L, -1L, -1L, -1L, -1L);
+        pPre.markCam0OpenOk(1180L);
+        pPre.markCam0StartOk(1350L, 20, false);
+        pPre.markFirstAvail(1385L, false);
+        pPre.onRenderFrameStart(1420L, 1420000000L);
+        pPre.onDrawFrameEnd(3200L, true);
+        pPre.applyEntryMarks(-1L, 1620L, 1620L, 2120L, 2125L);
+
+        String repPre = pPre.reportSection(3000L);
+        check(repPre.contains("gearR=0 rcOpenIn=620 rcOpenOut=620 rcStartIn=1120 rcStartOut=1125 cam0OpenOk=180 cam0StartOk=350 firstAvail=385 firstRender=420"),
+                "gear_r_preopen timeline report: " + repPre);
+        String sumPre = pPre.oneLineBootSummary("vav_live_gl", 720, 480, 20, 3000L);
+        check(sumPre.contains("rToOpen=620 rToRend=420 openToRend=-200 a1Ok=true retry=false"),
+                "gear_r_preopen summary: " + sumPre);
+        System.out.println("HostTests: PerfMetrics P3 early-open + FramePacer reuse OK");
+    }
+
+    private static void testRecordingPolicyAndRetention() throws Exception {
+        // 1) nextClipBaseName format and uniqueness on identical epochMs
+        long ts = 1796045843123L;
+        String n1 = RecordingPolicy.nextClipBaseName(ts);
+        String n2 = RecordingPolicy.nextClipBaseName(ts);
+        check(n1.matches("^vav_\\d{8}_\\d{6}_\\d{3}_\\d{2}$") && n1.length() == 26, "clip name format: " + n1);
+        check(!n1.equals(n2), "rapid clip names are unique on identical ms: " + n1 + " vs " + n2);
+
+        // 2) Monotonic PTS clamping (ns and us)
+        check(RecordingPolicy.clampMonotonicNs(-5L, -1L) == 0L, "initial negative ns clamped to 0");
+        check(RecordingPolicy.clampMonotonicNs(50_000_000L, -1L) == 50_000_000L, "initial positive ns preserved");
+        check(RecordingPolicy.clampMonotonicNs(120_000_000L, 50_000_000L) == 120_000_000L, "advancing ns preserved");
+        check(RecordingPolicy.clampMonotonicNs(120_000_000L, 120_000_000L) == 121_000_000L, "equal ns bumps +1ms");
+        check(RecordingPolicy.clampMonotonicNs(90_000_000L, 120_000_000L) == 121_000_000L, "backward ns bumps +1ms");
+
+        check(RecordingPolicy.clampMonotonicUs(-5L, -1L) == 0L, "initial negative us clamped to 0");
+        check(RecordingPolicy.clampMonotonicUs(66_000L, 66_000L) == 67_000L, "equal us bumps +1ms");
+        check(RecordingPolicy.clampMonotonicUs(40_000L, 66_000L) == 67_000L, "backward us bumps +1ms");
+
+        // 3) Keep-clip boundaries
+        check(!RecordingPolicy.shouldKeepClip(4, 32768L), "rejects <5 frames");
+        check(!RecordingPolicy.shouldKeepClip(5, 16383L), "rejects <16KB");
+        check(RecordingPolicy.shouldKeepClip(5, 16384L), "keeps >=5 frames and >=16KB");
+
+        // 4) Dual-resolution layout & FOV crop invariants
+        check(RecordingPolicy.computeScaledVavWidth(1780, 720) == 640, "1780x720 vavW=640");
+        check(RecordingPolicy.computeScaledVavWidth(1920, 720) == 640, "1920x720 vavW=640");
+        int vav640 = RecordingPolicy.computeScaledVavWidth(640, 256);
+        int vav480 = RecordingPolicy.computeScaledVavWidth(480, 192);
+        check(vav640 == 228, "640x256 scaled vavW=" + vav640);
+        check(vav480 == 171, "480x192 scaled vavW=" + vav480);
+        checkClose(RecordingPolicy.computeLiveCropSpan(640 - vav640, 256),
+                RecordingPolicy.computeLiveCropSpan(1780 - 640, 720),
+                0.025, "640x256 live FOV crop matches 1780x720");
+        checkClose(RecordingPolicy.computeLiveCropSpan(480 - vav480, 192),
+                RecordingPolicy.computeLiveCropSpan(1780 - 640, 720),
+                0.025, "480x192 live FOV crop matches 1780x720");
+
+        // 4b) RGBA bottom-up to BT.601 YUV420 (I420 planar & NV12 semi-planar)
+        byte[] rgba4x4 = new byte[4 * 4 * 4];
+        int[][] rowCols = new int[][] {
+                { 0, 0, 0 },       // bottom GL row 0 -> top-down y=3 (black)
+                { 0, 255, 0 },     // GL row 1 -> top-down y=2 (green)
+                { 255, 0, 0 },     // GL row 2 -> top-down y=1 (red)
+                { 255, 255, 255 }  // top GL row 3 -> top-down y=0 (white)
+        };
+        for (int r = 0; r < 4; r++) {
+            for (int c = 0; c < 4; c++) {
+                int p = (r * 4 + c) * 4;
+                rgba4x4[p] = (byte) rowCols[r][0];
+                rgba4x4[p + 1] = (byte) rowCols[r][1];
+                rgba4x4[p + 2] = (byte) rowCols[r][2];
+                rgba4x4[p + 3] = (byte) 255;
+            }
+        }
+        byte[] i420 = new byte[4 * 4 * 3 / 2];
+        RecordingPolicy.rgbaBottomUpToYuv420(rgba4x4, 4, 4, i420, false);
+        check((i420[0] & 0xFF) == 235, "I420 top row is flipped GL top (white Y=235)");
+        check((i420[12] & 0xFF) == 16, "I420 bottom row is flipped GL bottom (black Y=16)");
+        check((i420[16] & 0xFF) == 128 && (i420[20] & 0xFF) == 128, "I420 white U=128 V=128");
+
+        byte[] nv12 = new byte[4 * 4 * 3 / 2];
+        RecordingPolicy.rgbaBottomUpToYuv420(rgba4x4, 4, 4, nv12, true);
+        check((nv12[0] & 0xFF) == 235 && (nv12[12] & 0xFF) == 16, "NV12 vertical flip matches I420");
+        check((nv12[16] & 0xFF) == 128 && (nv12[17] & 0xFF) == 128, "NV12 interleaved white U=128 V=128");
+
+        // Solid 2x2 red chroma test (BT.601: U<100, V>200)
+        byte[] rgbaRed = new byte[2 * 2 * 4];
+        for (int i = 0; i < 4; i++) {
+            rgbaRed[i * 4] = (byte) 255;
+            rgbaRed[i * 4 + 3] = (byte) 255;
+        }
+        byte[] redI420 = new byte[6];
+        byte[] redNv12 = new byte[6];
+        RecordingPolicy.rgbaBottomUpToYuv420(rgbaRed, 2, 2, redI420, false);
+        RecordingPolicy.rgbaBottomUpToYuv420(rgbaRed, 2, 2, redNv12, true);
+        check((redI420[4] & 0xFF) < 100 && (redI420[5] & 0xFF) > 200,
+                "I420 red chroma U=" + (redI420[4] & 0xFF) + " V=" + (redI420[5] & 0xFF));
+        check((redNv12[4] & 0xFF) < 100 && (redNv12[5] & 0xFF) > 200,
+                "NV12 red chroma U=" + (redNv12[4] & 0xFF) + " V=" + (redNv12[5] & 0xFF));
+
+        // 5) enforceLocalRetention: stale .part + fresh .part + byte & file count pruning
+        File tmpDir = new File(System.getProperty("java.io.tmpdir"), "vav_rec_test_" + System.nanoTime());
+        check(tmpDir.mkdirs(), "create temp dir for retention test");
+        try {
+            long now = 2_000_000_000L;
+            File stalePart = writeDummyFile(tmpDir, "vav_old.mp4.part", 500, now - 700_000L);
+            File freshPart = writeDummyFile(tmpDir, "vav_cur.mp4.part", 500, now - 10_000L);
+            File mp4_1 = writeDummyFile(tmpDir, "vav_01.mp4", 4000, now - 50_000L);
+            File mp4_2 = writeDummyFile(tmpDir, "vav_02.mp4", 4000, now - 40_000L);
+            File mp4_3 = writeDummyFile(tmpDir, "vav_03.mp4", 4000, now - 30_000L);
+            File mp4_4 = writeDummyFile(tmpDir, "vav_04.mp4", 4000, now - 20_000L);
+
+            RecordingPolicy.enforceLocalRetention(tmpDir, 9000L, 3, 600_000L, now);
+            check(!stalePart.exists(), "stale .part deleted");
+            check(freshPart.exists(), "fresh .part preserved");
+            check(!mp4_1.exists() && !mp4_2.exists(), "oldest mp4s pruned to respect byte cap");
+            check(mp4_3.exists() && mp4_4.exists(), "newest mp4s preserved under byte cap");
+
+            // Also verify count cap when bytes are within budget
+            File mp4_5 = writeDummyFile(tmpDir, "vav_05.mp4", 1000, now - 10_000L);
+            File mp4_6 = writeDummyFile(tmpDir, "vav_06.mp4", 1000, now - 5_000L);
+            RecordingPolicy.enforceLocalRetention(tmpDir, 100_000L, 2, 600_000L, now);
+            check(!mp4_3.exists() && !mp4_4.exists(), "oldest pruned to satisfy maxFiles=2");
+            check(mp4_5.exists() && mp4_6.exists(), "newest 2 preserved when maxFiles=2");
+        } finally {
+            File[] rem = tmpDir.listFiles();
+            if (rem != null) {
+                for (int i = 0; i < rem.length; i++) rem[i].delete();
+            }
+            tmpDir.delete();
+        }
+        System.out.println("HostTests: RecordingPolicy + retention OK");
+    }
+
+    private static File writeDummyFile(File dir, String name, int bytes, long mtime) throws Exception {
+        File f = new File(dir, name);
+        java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+        try {
+            fos.write(new byte[bytes]);
+        } finally {
+            fos.close();
+        }
+        f.setLastModified(mtime);
+        return f;
     }
 }

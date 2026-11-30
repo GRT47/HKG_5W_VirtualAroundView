@@ -4,6 +4,7 @@
 
 PUB="/data/hmgapi/public"
 SRC_DIR="$PUB/vav_probe"
+REC_SRC="$SRC_DIR/recordings"
 HEARTBEAT="$SRC_DIR/sync_daemon.txt"
 BOOT_LOG="$SRC_DIR/probe_boot.log"
 ACTIVE_FLAG="$SRC_DIR/.camera_active"
@@ -14,9 +15,9 @@ renice -n 19 -p $$ 2>/dev/null
 ionice $$ idle 2>/dev/null
 ionice -c 3 -p $$ 2>/dev/null
 
-mkdir -p "$PUB" "$SRC_DIR"
+mkdir -p "$PUB" "$SRC_DIR" "$REC_SRC"
 chmod 755 "$PUB"
-chmod 777 "$SRC_DIR"
+chmod 777 "$SRC_DIR" "$REC_SRC"
 
 echo "started $(date)" > "$HEARTBEAT"
 chmod 644 "$HEARTBEAT"
@@ -147,6 +148,22 @@ while true; do
                 DID_WRITE=1
             fi
         done
+
+        if [ -d "$REC_SRC" ] && ! is_camera_active; then
+            mkdir -p "$USB_DST/recordings" 2>/dev/null
+            chmod 755 "$USB_DST/recordings" 2>/dev/null
+            for rfile in "$REC_SRC"/*.mp4; do
+                [ -f "$rfile" ] || continue
+                if is_camera_active; then
+                    break
+                fi
+                rname="${rfile##*/}"
+                if copy_atomic "$rfile" "$USB_DST/recordings/$rname"; then
+                    rm "$rfile" 2>/dev/null
+                    DID_WRITE=1
+                fi
+            done
+        fi
 
         if ! is_camera_active && [ -s "$BOOT_LOG" ]; then
             CUR_SIG=$(ls -l "$BOOT_LOG" 2>/dev/null)

@@ -34,6 +34,24 @@ public final class FramePacer {
         expectedSlotNs = -1L;
         pairPeriodNs = TARGET_PAIR_NS;
         lastRenderedStTsNs = -1L;
+        pacedSkips = 0L;
+        drainedFrames = 0L;
+        parityResyncs = 0L;
+    }
+
+    public synchronized void anchorTimestamp(long tsNs) {
+        if (tsNs > 0L) {
+            expectedSlotNs = tsNs;
+            lastRenderedStTsNs = tsNs;
+        } else {
+            expectedSlotNs = -1L;
+            lastRenderedStTsNs = -1L;
+        }
+        pairPeriodNs = TARGET_PAIR_NS;
+    }
+
+    public synchronized void recordDrainOnly() {
+        drainedFrames++;
     }
 
     public int markArrival() {

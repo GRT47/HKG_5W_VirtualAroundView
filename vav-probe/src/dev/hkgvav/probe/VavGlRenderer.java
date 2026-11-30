@@ -11,7 +11,6 @@ import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
-import android.opengl.GLSurfaceView;
 import android.opengl.GLUtils;
 import android.opengl.Matrix;
 import android.os.Build;
@@ -24,19 +23,16 @@ import java.nio.ShortBuffer;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import javax.microedition.khronos.egl.EGLConfig;
-import javax.microedition.khronos.opengles.GL10;
 
 /**
- * High-FPS Mali-400 MP2 OpenGL ES 2.0 renderer for Virtual Around View (v0.5.0).
+ * High-FPS Mali-400 MP2 OpenGL ES 2.0 renderer for Virtual Around View (P3 multi-session reuse).
  * Optimizations:
  *  - Precomputed non-uniform BEV vertex meshes (VavMesh) -> zero atan/sqrt/exp in fragment shaders.
- *  - 512x512 toroidal world FBO (14.08m x 14.08m, 0.22m/cell) centered on car body (+0.70m).
- *  - Separated background + lightweight rear live-wedge pass (renders only ~26k pixels).
- *  - Pre-warmed OEM car sprite, shadow, and title pill across sessions.
+ *  - Persistent shaders, 512x512 world FBO, and car/title/HUD textures kept across sessions.
+ *  - Pre-warmed OEM car sprite, shadow, and title pill.
  *  - In-GL HUD badge updated via texSubImage2D every 250ms (zero Android View overdraw).
  */
-public final class VavGlRenderer implements GLSurfaceView.Renderer {
+public final class VavGlRenderer {
     public static final float WORLD_SIZE_M = 14.08f;
     public static final int FBO_SIZE = 512;
     public static final int CELL_PX = 8;
@@ -47,14 +43,13 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     public static final float VAV_X_MAX = VavMesh.VAV_X_MAX;
     public static final float VAV_Y_HALF = VavMesh.VAV_Y_HALF;
 
-    private static final int HUD_BMP_W = 580;
+    private static final int HUD_BMP_W = 640;
     private static final int HUD_BMP_H = 36;
     private static final int TITLE_BMP_W = 248;
     private static final int TITLE_BMP_H = 34;
     private static final long MIN_FUSE_INTERVAL_MS = 60L;
 
     private static final Object ASSET_LOCK = new Object();
-    private static volatile boolean prewarmStarted;
     private static boolean assetsReady;
     private static Bitmap cachedCarBmp;
     private static Bitmap cachedShadowBmp;
@@ -65,7 +60,6 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         void onSurfaceTextureReady(SurfaceTexture st);
         void onBlackFrameDetected();
         void onFrame30Reached();
-        void onPendingConsumeNeeded();
         void onGlError(String detail);
     }
 
@@ -258,11 +252,10 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         };
     }
 
-    private final Context ctx;
-    private final OdometryTracker odometry;
-    private final ProbeSession session;
-    private final Handler stHandler;
-    private final Callbacks callbacks;
+    private volatile Context ctx;
+    private volatile OdometryTracker odometry;
+    private volatile ProbeSession session;
+    private volatile Callbacks callbacks;
     private final FramePacer pacer = new FramePacer();
 
     private volatile SurfaceTexture surfaceTexture;
@@ -278,6 +271,8 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     private final RectF hudBgRect = new RectF();
     private final float[] hudQuadVerts = new float[16];
     private final float[] titleQuadVerts = new float[16];
+    private final float[] recHudQuadVerts = new float[16];
+    private final float[] recTitleQuadVerts = new float[16];
     private final float[] cornerXv = new float[4];
     private final float[] cornerYv = new float[4];
 
@@ -293,6 +288,8 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     private FloatBuffer arcBuf;
     private FloatBuffer hudQuadBuf;
     private FloatBuffer titleQuadBuf;
+    private FloatBuffer recHudQuadBuf;
+    private FloatBuffer recTitleQuadBuf;
     private ByteBuffer sanityBuf;
 
     private int progLive;
@@ -316,6 +313,10 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     private int oesTexId;
     private int fboWorldId;
     private int texWorldId;
+    private int recFboId;
+    private int recFboTexId;
+    private int recFboW;
+    private int recFboH;
     private int texCarId;
     private int texShadowId;
     private int texTitleId;
@@ -333,6 +334,9 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     private int cachedHudLiveW = -1;
     private int cachedTitleVavW = -1;
     private int cachedLayoutViewH = -1;
+    private int cachedRecLiveW = -1;
+    private int cachedRecVavW = -1;
+    private int cachedRecOutH = -1;
 
     private int lastMinCx = Integer.MIN_VALUE;
     private int lastMaxCx;
@@ -352,30 +356,18 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     private float measuredFps;
     private boolean sanityChecked;
 
-    public static void prewarmAsync(final Context ctx) {
-        if (ctx == null || prewarmStarted) return;
-        prewarmStarted = true;
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                VavMesh.get();
-                ensureStaticAssets(ctx);
-                RearCameraHooks.logBoot("VavGlRenderer prewarm ok (oemCar=" + cachedIsOemCar + ")");
-            }
-        }, "vav-prewarm");
-        t.setPriority(Thread.NORM_PRIORITY);
-        t.setDaemon(true);
-        t.start();
+    static boolean isOemCarCached() {
+        return cachedIsOemCar;
     }
 
-    private static void ensureStaticAssets(Context ctx) {
+    static void ensureStaticAssets(Context ctx) {
         synchronized (ASSET_LOCK) {
             if (assetsReady && cachedCarBmp != null && !cachedCarBmp.isRecycled()
                     && cachedShadowBmp != null && !cachedShadowBmp.isRecycled()
                     && cachedTitleBmp != null && !cachedTitleBmp.isRecycled()) {
                 return;
             }
-            Bitmap car = loadOemCarBitmap(ctx);
+            Bitmap car = (ctx != null) ? loadOemCarBitmap(ctx) : null;
             if (car != null) {
                 cachedIsOemCar = true;
             } else {
@@ -389,18 +381,20 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    public VavGlRenderer(Context ctx, OdometryTracker odometry, ProbeSession session, Callbacks callbacks) {
-        this(ctx, odometry, session, null, callbacks);
+    public VavGlRenderer() {
+        Matrix.setIdentityM(texMat, 0);
     }
 
-    public VavGlRenderer(Context ctx, OdometryTracker odometry, ProbeSession session,
-                         Handler stHandler, Callbacks callbacks) {
-        this.ctx = ctx;
-        this.odometry = odometry;
-        this.session = session;
-        this.stHandler = stHandler;
-        this.callbacks = callbacks;
-        Matrix.setIdentityM(texMat, 0);
+    public Context appContext() {
+        return ctx;
+    }
+
+    public ProbeSession currentSession() {
+        return session;
+    }
+
+    public boolean hasEverReceivedFrame() {
+        return hasEverReceivedFrame;
     }
 
     public SurfaceTexture surfaceTexture() {
@@ -419,15 +413,184 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         return hasLatchedFrame;
     }
 
+    public long frameCount() {
+        return frameCount;
+    }
+
     public void resetPacer() {
         hasLatchedFrame = false;
         pacer.reset();
     }
 
+    public void bindSession(Context appCtx, OdometryTracker odom, ProbeSession sess, Callbacks cb) {
+        if (appCtx != null) {
+            this.ctx = appCtx;
+        }
+        this.odometry = odom;
+        this.session = sess;
+        this.callbacks = cb;
+        this.surfaceTexture = null;
+        this.hasEverReceivedFrame = false;
+        this.hasLatchedFrame = false;
+        this.latchedStTsNs = 0L;
+        this.resetPending = true;
+        this.lastMinCx = Integer.MIN_VALUE;
+        this.hasFusedOnce = false;
+        this.lastFuseMs = 0L;
+        this.lastFusedX = 0.0;
+        this.lastFusedY = 0.0;
+        this.lastFusedPsi = 0.0;
+        this.frameCount = 0L;
+        this.fusedKeyframes = 0;
+        this.fpsWindowStartMs = SystemClock.uptimeMillis();
+        this.fpsWindowFrames = 0;
+        this.measuredFps = 0f;
+        this.sanityChecked = false;
+        this.lastHudText = "";
+        this.lastHudUploadMs = 0L;
+        this.pacer.reset();
+        Matrix.setIdentityM(this.texMat, 0);
+    }
+
+    public void unbindSession() {
+        this.odometry = null;
+        this.session = null;
+        this.callbacks = null;
+        this.hasLatchedFrame = false;
+        this.hasEverReceivedFrame = false;
+    }
+
+    public void onGlContextLost() {
+        this.surfaceTexture = null;
+        this.oesTexId = 0;
+        this.fboWorldId = 0;
+        this.texWorldId = 0;
+        this.recFboId = 0;
+        this.recFboTexId = 0;
+        this.recFboW = 0;
+        this.recFboH = 0;
+        this.texCarId = 0;
+        this.texShadowId = 0;
+        this.texTitleId = 0;
+        this.texHudId = 0;
+        this.resetPending = true;
+        this.hasLatchedFrame = false;
+    }
+
+    public void notifySurfaceTextureReady(SurfaceTexture st) {
+        Callbacks cb = this.callbacks;
+        if (cb != null && st != null) {
+            cb.onSurfaceTextureReady(st);
+        }
+    }
+
+    public void notifyGlError(String detail) {
+        Callbacks cb = this.callbacks;
+        if (cb != null) {
+            cb.onGlError(detail);
+        }
+    }
+
+    public void onViewportChanged(int width, int height) {
+        if (width > 0) viewW = width;
+        if (height > 0) viewH = height;
+    }
+
+    public void initGlResourcesOnGlThread(Context appCtx, ProbeSession sess) {
+        Context effectiveCtx = (appCtx != null) ? appCtx : this.ctx;
+        mesh = VavMesh.get();
+        cornerXv[0] = mesh.fuse.minXv; cornerYv[0] = mesh.fuse.minYv;
+        cornerXv[1] = mesh.fuse.maxXv; cornerYv[1] = mesh.fuse.minYv;
+        cornerXv[2] = mesh.fuse.minXv; cornerYv[2] = mesh.fuse.maxYv;
+        cornerXv[3] = mesh.fuse.maxXv; cornerYv[3] = mesh.fuse.maxYv;
+
+        fullQuadBuf = makeFloatBuffer(FULL_QUAD);
+        spriteQuadBuf = makeFloatBuffer(CAR_SPRITE_QUAD);
+        shadowQuadBuf = makeFloatBuffer(CAR_SHADOW_QUAD);
+        fuseVertBuf = makeFloatBuffer(mesh.fuse.vertices);
+        fuseIdxBuf = makeShortBuffer(mesh.fuse.indices);
+        wedgeVertBuf = makeFloatBuffer(mesh.wedge.vertices);
+        wedgeIdxBuf = makeShortBuffer(mesh.wedge.indices);
+        gridBuf = makeFloatBuffer(mesh.gridLines);
+        arcBuf = makeFloatBuffer(arcVerts);
+        hudQuadBuf = makeFloatBuffer(hudQuadVerts);
+        titleQuadBuf = makeFloatBuffer(titleQuadVerts);
+        recHudQuadBuf = makeFloatBuffer(recHudQuadVerts);
+        recTitleQuadBuf = makeFloatBuffer(recTitleQuadVerts);
+        sanityBuf = ByteBuffer.allocateDirect(4 * 4 * 4).order(ByteOrder.nativeOrder());
+
+        compilePrograms();
+        createWorldFbo();
+        createCarAndBadgeTextures(effectiveCtx, sess);
+    }
+
+    public SurfaceTexture createSessionSurfaceTextureOnGlThread(Handler cbHandler, boolean reusedGl) {
+        if (oesTexId != 0) {
+            GLES20.glDeleteTextures(1, new int[]{ oesTexId }, 0);
+            oesTexId = 0;
+        }
+        createOesTexture();
+        SurfaceTexture st = createSurfaceTexture(oesTexId, cbHandler);
+        this.surfaceTexture = st;
+        ProbeSession sess = this.session;
+        if (sess != null) {
+            sess.addEvent(String.format(Locale.US,
+                    "vav_gl_init reused=%s renderer=%s ver=%s fbo=%dx%d fuseIdx=%d wedgeIdx=%d car=%s",
+                    reusedGl,
+                    GLES20.glGetString(GLES20.GL_RENDERER),
+                    GLES20.glGetString(GLES20.GL_VERSION),
+                    FBO_SIZE, FBO_SIZE, mesh.fuse.indexCount, mesh.wedge.indexCount,
+                    cachedIsOemCar ? "oem" : "procedural"));
+        }
+        return st;
+    }
+
+    public void releaseSessionSurfaceTexture() {
+        SurfaceTexture st = this.surfaceTexture;
+        this.surfaceTexture = null;
+        this.hasLatchedFrame = false;
+        if (st != null) {
+            try { st.setOnFrameAvailableListener(null); } catch (Throwable ignored) {}
+            try { st.release(); } catch (Throwable ignored) {}
+        }
+        if (oesTexId != 0) {
+            try { GLES20.glDeleteTextures(1, new int[]{ oesTexId }, 0); } catch (Throwable ignored) {}
+            oesTexId = 0;
+        }
+    }
+
     /**
-     * Runs on GLThread via GLSurfaceView.queueEvent() with EGL current. Drains SurfaceTexture
-     * immediately on every arrival so maxQueue=1 never stalls, and latches only 30fps same-parity
-     * frames for full rendering.
+     * Drains incoming camera frames on the pre-window Pbuffer surface before the overlay SurfaceView
+     * attaches, keeping BufferQueue maxQueue=1 free and keeping the latest frame latched.
+     */
+    public void drainPreWindowFrameOnGlThread() {
+        SurfaceTexture st = this.surfaceTexture;
+        if (st == null || pacer.pendingCount() <= 0) {
+            return;
+        }
+        pacer.takePending();
+        pacer.recordDrainOnly();
+        long stTsNs;
+        try {
+            st.updateTexImage();
+            st.getTransformMatrix(texMat);
+            stTsNs = st.getTimestamp();
+        } catch (Throwable ignored) {
+            return;
+        }
+        hasEverReceivedFrame = true;
+        latchedStTsNs = stTsNs;
+        hasLatchedFrame = true;
+    }
+
+    public void resetPacerForVisibleStart() {
+        long anchor = (latchedStTsNs > 0L) ? latchedStTsNs : System.nanoTime();
+        pacer.anchorTimestamp(anchor);
+    }
+
+    /**
+     * Runs on engine GL thread with EGL current. Drains SurfaceTexture immediately on every arrival
+     * so maxQueue=1 never stalls, and latches only 30fps same-parity frames for full rendering.
      */
     public boolean consumeQueuedFrameOnGlThread() {
         SurfaceTexture st = this.surfaceTexture;
@@ -464,69 +627,22 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         resetPending = true;
     }
 
-    @Override
-    public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-        try {
-            mesh = VavMesh.get();
-            cornerXv[0] = mesh.fuse.minXv; cornerYv[0] = mesh.fuse.minYv;
-            cornerXv[1] = mesh.fuse.maxXv; cornerYv[1] = mesh.fuse.minYv;
-            cornerXv[2] = mesh.fuse.minXv; cornerYv[2] = mesh.fuse.maxYv;
-            cornerXv[3] = mesh.fuse.maxXv; cornerYv[3] = mesh.fuse.maxYv;
-
-            fullQuadBuf = makeFloatBuffer(FULL_QUAD);
-            spriteQuadBuf = makeFloatBuffer(CAR_SPRITE_QUAD);
-            shadowQuadBuf = makeFloatBuffer(CAR_SHADOW_QUAD);
-            fuseVertBuf = makeFloatBuffer(mesh.fuse.vertices);
-            fuseIdxBuf = makeShortBuffer(mesh.fuse.indices);
-            wedgeVertBuf = makeFloatBuffer(mesh.wedge.vertices);
-            wedgeIdxBuf = makeShortBuffer(mesh.wedge.indices);
-            gridBuf = makeFloatBuffer(mesh.gridLines);
-            arcBuf = makeFloatBuffer(arcVerts);
-            hudQuadBuf = makeFloatBuffer(hudQuadVerts);
-            titleQuadBuf = makeFloatBuffer(titleQuadVerts);
-            sanityBuf = ByteBuffer.allocateDirect(4 * 4 * 4).order(ByteOrder.nativeOrder());
-
-            compilePrograms();
-            createOesTexture();
-            createWorldFbo();
-            createCarAndBadgeTextures();
-
-            SurfaceTexture st = createSurfaceTexture(oesTexId, stHandler);
-            this.surfaceTexture = st;
-            this.fpsWindowStartMs = SystemClock.uptimeMillis();
-            if (session != null) {
-                session.addEvent(String.format(Locale.US,
-                        "vav_gl_init renderer=%s ver=%s fbo=%dx%d fuseIdx=%d wedgeIdx=%d",
-                        GLES20.glGetString(GLES20.GL_RENDERER),
-                        GLES20.glGetString(GLES20.GL_VERSION),
-                        FBO_SIZE, FBO_SIZE, mesh.fuse.indexCount, mesh.wedge.indexCount));
-            }
-            if (callbacks != null) {
-                callbacks.onSurfaceTextureReady(st);
-            }
-        } catch (Throwable t) {
-            if (session != null) {
-                session.addEvent("vav_gl_init_err: " + t);
-            }
-            if (callbacks != null) {
-                callbacks.onGlError("vav_gl_init_err: " + t);
-            }
-        }
+    public void drawBackdropOnlyOnGlThread() {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+        GLES20.glViewport(0, 0, viewW, viewH);
+        GLES20.glClearColor(0.06f, 0.08f, 0.11f, 1.0f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
     }
 
-    @Override
-    public void onSurfaceChanged(GL10 gl, int width, int height) {
-        if (width > 0) viewW = width;
-        if (height > 0) viewH = height;
-    }
-
-    @Override
-    public void onDrawFrame(GL10 gl) {
+    public void drawLatchedFrameOnGlThread() {
         SurfaceTexture st = this.surfaceTexture;
         if (st == null) return;
 
         long drawStartNs = System.nanoTime();
-        PerfMetrics perf = (session != null) ? session.perf() : null;
+        ProbeSession sess = this.session;
+        OdometryTracker odom = this.odometry;
+        PerfMetrics perf = (sess != null) ? sess.perf() : null;
 
         if (resetPending) {
             resetPending = false;
@@ -559,8 +675,10 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
                 fpsWindowStartMs = nowMs;
             }
 
-            int latencyMs = session != null ? session.config().cameraLatencyMs : 120;
-            odometry.poseAt(nowMs - latencyMs, poseBuf);
+            int latencyMs = sess != null ? sess.config().cameraLatencyMs : 120;
+            if (odom != null) {
+                odom.poseAt(nowMs - latencyMs, poseBuf);
+            }
 
             boolean doFuse = false;
             if (!hasFusedOnce) {
@@ -583,39 +701,104 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
                 didFuse = true;
             }
 
-            if (session != null) {
-                session.onLiveGlFrame(frameCount, fusedKeyframes, measuredFps);
+            if (sess != null) {
+                sess.onLiveGlFrame(frameCount, fusedKeyframes, measuredFps);
             }
         } else {
             long nowMs = SystemClock.uptimeMillis();
-            int latencyMs = session != null ? session.config().cameraLatencyMs : 120;
-            odometry.poseAt(nowMs - latencyMs, poseBuf);
+            int latencyMs = sess != null ? sess.config().cameraLatencyMs : 120;
+            if (odom != null) {
+                odom.poseAt(nowMs - latencyMs, poseBuf);
+            }
         }
 
         if (!hasEverReceivedFrame) {
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-            GLES20.glViewport(0, 0, viewW, viewH);
-            GLES20.glClearColor(0.06f, 0.08f, 0.11f, 1.0f);
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            drawBackdropOnlyOnGlThread();
             return;
         }
 
-        renderSplitDisplay(poseBuf, didFuse);
+        renderSplitDisplay(poseBuf, didFuse, viewW, viewH, false, 0);
 
         if (consumedLatched && perf != null) {
             perf.onDrawFrameEnd((System.nanoTime() - drawStartNs) / 1000L, didFuse);
         }
 
-        if (frameCount == 30L && callbacks != null) {
-            callbacks.onFrame30Reached();
+        Callbacks cb = this.callbacks;
+        if (frameCount == 30L && cb != null) {
+            cb.onFrame30Reached();
         }
         if (!sanityChecked && frameCount >= 5L) {
             sanityChecked = true;
             checkFrameSanity();
         }
-        if (pacer.pendingCount() > 0 && callbacks != null) {
-            callbacks.onPendingConsumeNeeded();
+    }
+
+    public boolean drawEncoderFrameToFboAndReadback(int outW, int outH, ByteBuffer dstRgba) {
+        if (!hasEverReceivedFrame || surfaceTexture == null || dstRgba == null || outW <= 0 || outH <= 0) {
+            return false;
         }
+        if (!ensureRecFbo(outW, outH)) {
+            return false;
+        }
+        renderSplitDisplay(poseBuf, true, outW, outH, true, recFboId);
+        dstRgba.position(0);
+        GLES20.glReadPixels(0, 0, outW, outH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, dstRgba);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        return true;
+    }
+
+    private boolean ensureRecFbo(int w, int h) {
+        if (recFboId != 0 && recFboW == w && recFboH == h) {
+            return true;
+        }
+        if (recFboId != 0) {
+            GLES20.glDeleteFramebuffers(1, new int[] { recFboId }, 0);
+            recFboId = 0;
+        }
+        if (recFboTexId != 0) {
+            GLES20.glDeleteTextures(1, new int[] { recFboTexId }, 0);
+            recFboTexId = 0;
+        }
+        recFboW = 0;
+        recFboH = 0;
+
+        int[] tex = new int[1];
+        GLES20.glGenTextures(1, tex, 0);
+        int tid = tex[0];
+        if (tid == 0) {
+            return false;
+        }
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tid);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+
+        int[] fb = new int[1];
+        GLES20.glGenFramebuffers(1, fb, 0);
+        int fid = fb[0];
+        if (fid == 0) {
+            GLES20.glDeleteTextures(1, new int[] { tid }, 0);
+            return false;
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fid);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, tid, 0);
+        int status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            GLES20.glDeleteFramebuffers(1, new int[] { fid }, 0);
+            GLES20.glDeleteTextures(1, new int[] { tid }, 0);
+            BootLogger.logAlways("vav_rec recFbo incomplete: 0x" + Integer.toHexString(status));
+            return false;
+        }
+        recFboId = fid;
+        recFboTexId = tid;
+        recFboW = w;
+        recFboH = h;
+        return true;
     }
 
     private static SurfaceTexture createSurfaceTexture(final int texId, Handler h) {
@@ -763,45 +946,43 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisable(GLES20.GL_BLEND);
     }
 
-    private void renderSplitDisplay(OdometryTracker.Pose pose, boolean didFuse) {
-        int vavW = Math.min(640, Math.max(360, viewW / 3));
-        if (viewW == 1780 || viewW == 1920) {
-            vavW = 640;
-        }
-        int liveW = viewW - vavW;
-        ensureBadgeQuads(liveW, vavW);
+    private void renderSplitDisplay(OdometryTracker.Pose pose, boolean didFuse,
+                                    int outW, int outH, boolean forEncoder, int targetFboId) {
+        int vavW = RecordingPolicy.computeScaledVavWidth(outW, outH);
+        int liveW = outW - vavW;
+        ensureBadgeQuads(liveW, vavW, outH, forEncoder);
 
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, targetFboId);
         GLES20.glDisable(GLES20.GL_BLEND);
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
-        GLES20.glViewport(0, 0, viewW, viewH);
+        GLES20.glViewport(0, 0, outW, outH);
         GLES20.glClearColor(0.06f, 0.08f, 0.11f, 1.0f);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
 
         // 1) Left pane: live rear camera
-        GLES20.glViewport(0, 0, liveW, viewH);
+        GLES20.glViewport(0, 0, liveW, outH);
         GLES20.glUseProgram(progLive);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
         GLES20.glUniform1i(liveUSCam, 0);
         GLES20.glUniformMatrix4fv(liveUMat, 1, false, texMat, 0);
-        float cropSpan = Math.min(1.0f, (float) liveW / VavCalibration.IMG_W);
+        float cropSpan = RecordingPolicy.computeLiveCropSpan(liveW, outH);
         GLES20.glUniform1f(liveUCrop, cropSpan);
         drawFullQuad(liveAPos, liveATex);
 
         boolean showHud = session != null && session.config().showHudBadge;
         if (showHud) {
-            if (!didFuse) {
+            if (!forEncoder && !didFuse) {
                 maybeUpdateHudTexture();
             }
             GLES20.glEnable(GLES20.GL_BLEND);
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
-            drawSpriteQuad(texHudId, hudQuadBuf);
+            drawSpriteQuad(texHudId, forEncoder ? recHudQuadBuf : hudQuadBuf);
             GLES20.glDisable(GLES20.GL_BLEND);
         }
 
         // 2) Right pane: ego-centric Virtual Around View background + floor
-        GLES20.glViewport(liveW, 0, vavW, viewH);
+        GLES20.glViewport(liveW, 0, vavW, outH);
         GLES20.glUseProgram(progVavBg);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texWorldId);
@@ -831,17 +1012,17 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         drawSpriteQuad(texCarId, spriteQuadBuf);
 
         // 5) Bottom-right 1.0 m scale bar + optional title pill
-        drawScaleBar(vavW);
+        drawScaleBar(vavW, outH);
         if (showHud) {
-            drawSpriteQuad(texTitleId, titleQuadBuf);
+            drawSpriteQuad(texTitleId, forEncoder ? recTitleQuadBuf : titleQuadBuf);
         }
         GLES20.glDisable(GLES20.GL_BLEND);
 
-        // 6) Thin crisp 2px vertical divider between live rear camera and VAV pane
-        GLES20.glViewport(liveW - 1, 0, 2, viewH);
+        // 6) Thin crisp vertical divider between live rear camera and VAV pane
+        GLES20.glViewport(liveW - 1, 0, 2, outH);
         GLES20.glClearColor(0.25f, 0.31f, 0.40f, 1.0f);
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
-        GLES20.glScissor(liveW - 1, 0, 2, viewH);
+        GLES20.glScissor(liveW - 1, 0, 2, outH);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
     }
@@ -952,11 +1133,12 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    private void drawScaleBar(int vavW) {
-        float x1 = 1.0f - (24.0f / (vavW * 0.5f));
+    private void drawScaleBar(int vavW, int outH) {
+        float scale = outH / 720.0f;
+        float x1 = 1.0f - ((24.0f * scale) / (vavW * 0.5f));
         float x0 = x1 - (2.0f / (VAV_Y_HALF * 2.0f));
-        float y = -1.0f + (24.0f / (viewH * 0.5f));
-        float tick = 6.0f / (viewH * 0.5f);
+        float y = -1.0f + ((24.0f * scale) / (outH * 0.5f));
+        float tick = (6.0f * scale) / (outH * 0.5f);
 
         scaleBarVerts[0] = x0; scaleBarVerts[1] = y + tick; scaleBarVerts[2] = x0; scaleBarVerts[3] = y;
         scaleBarVerts[4] = x0; scaleBarVerts[5] = y;        scaleBarVerts[6] = x1; scaleBarVerts[7] = y;
@@ -971,19 +1153,36 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         GLES20.glDrawArrays(GLES20.GL_LINES, 0, 6);
     }
 
-    private void ensureBadgeQuads(int liveW, int vavW) {
-        if (cachedHudLiveW == liveW && cachedTitleVavW == vavW && cachedLayoutViewH == viewH) {
+    private void ensureBadgeQuads(int liveW, int vavW, int outH, boolean forEncoder) {
+        if (forEncoder) {
+            if (cachedRecLiveW == liveW && cachedRecVavW == vavW && cachedRecOutH == outH) {
+                return;
+            }
+            cachedRecLiveW = liveW;
+            cachedRecVavW = vavW;
+            cachedRecOutH = outH;
+            float s = outH / 720.0f;
+            fillTopLeftQuad(recHudQuadVerts, liveW, outH, 14f * s, 14f * s, HUD_BMP_W * s, HUD_BMP_H * s);
+            recHudQuadBuf.position(0);
+            recHudQuadBuf.put(recHudQuadVerts).position(0);
+
+            fillTopLeftQuad(recTitleQuadVerts, vavW, outH, 14f * s, 14f * s, TITLE_BMP_W * s, TITLE_BMP_H * s);
+            recTitleQuadBuf.position(0);
+            recTitleQuadBuf.put(recTitleQuadVerts).position(0);
+            return;
+        }
+        if (cachedHudLiveW == liveW && cachedTitleVavW == vavW && cachedLayoutViewH == outH) {
             return;
         }
         cachedHudLiveW = liveW;
         cachedTitleVavW = vavW;
-        cachedLayoutViewH = viewH;
+        cachedLayoutViewH = outH;
 
-        fillTopLeftQuad(hudQuadVerts, liveW, viewH, 14f, 14f, HUD_BMP_W, HUD_BMP_H);
+        fillTopLeftQuad(hudQuadVerts, liveW, outH, 14f, 14f, HUD_BMP_W, HUD_BMP_H);
         hudQuadBuf.position(0);
         hudQuadBuf.put(hudQuadVerts).position(0);
 
-        fillTopLeftQuad(titleQuadVerts, vavW, viewH, 14f, 14f, TITLE_BMP_W, TITLE_BMP_H);
+        fillTopLeftQuad(titleQuadVerts, vavW, outH, 14f, 14f, TITLE_BMP_W, TITLE_BMP_H);
         titleQuadBuf.position(0);
         titleQuadBuf.put(titleQuadVerts).position(0);
     }
@@ -1005,7 +1204,7 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         if (now - lastHudUploadMs < 250L && lastHudUploadMs > 0L) {
             return;
         }
-        String text = session != null ? session.hudLine() : "VAV v0.5";
+        String text = session != null ? session.hudLine() : "VAV 0.5.8";
         if (text.equals(lastHudText) && lastHudUploadMs > 0L) {
             return;
         }
@@ -1165,17 +1364,17 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
     }
 
-    private void createCarAndBadgeTextures() {
-        ensureStaticAssets(ctx);
+    private void createCarAndBadgeTextures(Context appCtx, ProbeSession sess) {
+        ensureStaticAssets(appCtx);
         synchronized (ASSET_LOCK) {
             texCarId = uploadBitmapTexture(cachedCarBmp);
             texShadowId = uploadBitmapTexture(cachedShadowBmp);
             texTitleId = uploadBitmapTexture(cachedTitleBmp);
         }
-        if (session != null) {
-            session.addEvent("vav_car_sprite=" + (cachedIsOemCar ? "oem" : "procedural"));
-        }
 
+        if (hudBmp != null && !hudBmp.isRecycled()) {
+            hudBmp.recycle();
+        }
         hudBmp = Bitmap.createBitmap(HUD_BMP_W, HUD_BMP_H, Bitmap.Config.ARGB_8888);
         hudCanvas = new Canvas(hudBmp);
         hudBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1185,14 +1384,14 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = session != null ? session.hudLine() : "VAV v0.5";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.8";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);
         hudCanvas.drawRoundRect(new RectF(0f, 0f, tw, HUD_BMP_H), 6f, 6f, hudBgPaint);
         hudCanvas.drawText(initial, 12f, HUD_BMP_H - 11f, hudTextPaint);
         texHudId = uploadBitmapTexture(hudBmp);
-        lastHudUploadMs = SystemClock.uptimeMillis();
+        lastHudUploadMs = (sess != null) ? SystemClock.uptimeMillis() : 0L;
     }
 
     private static Bitmap buildTitleBadgeBitmap() {
