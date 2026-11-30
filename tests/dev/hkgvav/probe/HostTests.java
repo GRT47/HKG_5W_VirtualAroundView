@@ -6,6 +6,8 @@ import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Host unit tests for HscanFramer and CanSignals, plus live Niro EV .hscan replay.
@@ -185,6 +187,7 @@ public final class HostTests {
         testVavMeshAndToroidalGeometry();
         testOdometrySyntheticAndTroughReversal();
         testRun3HscanOdometryReplay();
+        testBootLoggerAndSessionIds();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
 
@@ -411,5 +414,49 @@ public final class HostTests {
         check(txt.contains("WHL_SPD11(0x29): count=1 nz=1"), "summary WHL");
         check(txt.contains("gears=7"), "summary gear R=7");
         check("0007".equals(CanSignals.toHex(new byte[] { 0x00, 0x07 }, 0, 2)), "toHex check");
+    }
+
+    private static void testBootLoggerAndSessionIds() throws Exception {
+        Set<String> ids = new HashSet<String>();
+        long sameMs = 1796030000123L;
+        for (int i = 0; i < 50; i++) {
+            String name = BootLogger.nextSessionDirName(sameMs);
+            check(name.startsWith("session-") && name.matches("session-\\d{8}-\\d{6}-\\d{3}-\\d{3}"),
+                    "session dir format: " + name);
+            check(ids.add(name), "session dir unique within same ms: " + name);
+        }
+
+        File tmp = File.createTempFile("vav_boot_test_", ".log");
+        try {
+            BootLogger.resetForTests(tmp, false);
+            BootLogger.log("should_suppress_when_disabled");
+            BootLogger.flush(300L);
+            check(tmp.length() == 0L, "BootLogger suppresses file writes when disabled");
+
+            BootLogger.logAlways("fatal_line_always");
+            BootLogger.flush(500L);
+            check(tmp.length() > 0L, "BootLogger logAlways writes even when disabled");
+
+            BootLogger.setFileLoggingEnabled(true);
+            BootLogger.log("debug_line_enabled");
+            BootLogger.flush(500L);
+
+            byte[] buf = new byte[(int) tmp.length()];
+            FileInputStream fis = new FileInputStream(tmp);
+            try {
+                int n = fis.read(buf);
+                check(n == buf.length, "read full temp log");
+            } finally {
+                fis.close();
+            }
+            String txt = new String(buf, "UTF-8");
+            check(!txt.contains("should_suppress_when_disabled"), "suppressed line absent");
+            check(txt.contains("fatal_line_always"), "fatal_line_always present");
+            check(txt.contains("debug_line_enabled"), "debug_line_enabled present");
+        } finally {
+            BootLogger.resetForTests(null, false);
+            tmp.delete();
+        }
+        System.out.println("HostTests: BootLogger + C5 session naming OK");
     }
 }

@@ -89,6 +89,18 @@
       "title": "Show live FPS / Gear / Speed / SAS HUD badge"
     },
     {
+      "key": "debug_logging",
+      "type": "toggle",
+      "default": false,
+      "title": "Enable session telemetry & USB debug logging (Diagnostic capture)"
+    },
+    {
+      "key": "force_fallback_test",
+      "type": "toggle",
+      "default": false,
+      "title": "Test only: force stock camera fallback 1.0s after reverse entry"
+    },
+    {
       "key": "target_fps",
       "type": "choice",
       "default": "10",

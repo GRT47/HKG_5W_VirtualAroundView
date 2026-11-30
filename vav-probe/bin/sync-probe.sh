@@ -6,6 +6,12 @@ PUB="/data/hmgapi/public"
 SRC_DIR="$PUB/vav_probe"
 HEARTBEAT="$SRC_DIR/sync_daemon.txt"
 BOOT_LOG="$SRC_DIR/probe_boot.log"
+ACTIVE_FLAG="$SRC_DIR/.camera_active"
+
+renice 19 $$ 2>/dev/null
+renice -n 19 -p $$ 2>/dev/null
+ionice $$ idle 2>/dev/null
+ionice -c 3 -p $$ 2>/dev/null
 
 mkdir -p "$PUB" "$SRC_DIR"
 chmod 755 "$PUB"
@@ -13,6 +19,27 @@ chmod 777 "$SRC_DIR"
 
 echo "started $(date)" > "$HEARTBEAT"
 chmod 644 "$HEARTBEAT"
+
+ACTIVE_TICKS=0
+LAST_BOOT_SIG=""
+
+is_camera_active() {
+    local apid
+    if [ ! -f "$ACTIVE_FLAG" ]; then
+        ACTIVE_TICKS=0
+        return 1
+    fi
+    IFS= read -r apid < "$ACTIVE_FLAG" 2>/dev/null
+    if [ -n "$apid" ] && [ -d "/proc/$apid" ]; then
+        ACTIVE_TICKS=$((ACTIVE_TICKS + 1))
+        if [ "$ACTIVE_TICKS" -lt 24 ]; then
+            return 0
+        fi
+    fi
+    rm "$ACTIVE_FLAG" 2>/dev/null
+    ACTIVE_TICKS=0
+    return 1
+}
 
 copy_atomic() {
     local src="$1"
@@ -64,8 +91,12 @@ resolve_usb_dst() {
     if [ -n "$udirs" ]; then
         for d in $udirs; do
             [ -d "$d" ] || continue
-            if is_writable_dir "$d"; then
-                echo "$d"
+            case "$d" in
+                */VAV_PROBE) candidate="$d" ;;
+                *) candidate="$d/VAV_PROBE" ;;
+            esac
+            if is_writable_dir "$candidate"; then
+                echo "$candidate"
                 return 0
             fi
         done
@@ -80,15 +111,19 @@ resolve_usb_dst() {
 }
 
 while true; do
-    chmod 777 "$SRC_DIR" 2>/dev/null
-    echo "tick $(date)" > "$HEARTBEAT" 2>/dev/null
+    if is_camera_active; then
+        sleep 5
+        continue
+    fi
 
     USB_DST=$(resolve_usb_dst)
     if [ -n "$USB_DST" ]; then
-        copy_atomic "$BOOT_LOG" "$USB_DST/probe_boot.log"
-        copy_atomic "$HEARTBEAT" "$USB_DST/sync_daemon.txt"
+        DID_WRITE=0
         for sdir in "$SRC_DIR"/session-*; do
             [ -d "$sdir" ] || continue
+            if is_camera_active; then
+                break
+            fi
             if [ -f "$sdir/.done" ] && [ ! -f "$sdir/.synced" ]; then
                 sname="${sdir##*/}"
                 logcat -d -v time TCC_CAMERA_HAL:V TCC_V4l2_Camera:V TCC_CAMERA_MODULE:V TCC_RearCamera_HAL:V TCC_RearCamera_V4L2:V TCC_RearCamera_HAL_Module:V CameraService:V CameraClient:V RearCameraService:V RearCameraClient:V RearCamera-JNI:V gralloc:V BufferQueue:W GLSurfaceView:W Mali:W libEGL:W *:S > "$sdir/root_cam_logcat.txt" 2>/dev/null
@@ -96,11 +131,26 @@ while true; do
                 dmesg > "$sdir/dmesg.txt" 2>/dev/null
                 chmod 644 "$sdir/dmesg.txt" 2>/dev/null
                 copy_tree "$sdir" "$USB_DST/$sname"
-                sync
                 echo "ok $(date)" > "$sdir/.synced" 2>/dev/null
+                DID_WRITE=1
             fi
         done
-        sync
+
+        if ! is_camera_active && [ -s "$BOOT_LOG" ]; then
+            CUR_SIG=$(ls -l "$BOOT_LOG" 2>/dev/null)
+            if [ "$CUR_SIG" != "$LAST_BOOT_SIG" ] || [ ! -f "$USB_DST/probe_boot.log" ]; then
+                if copy_atomic "$BOOT_LOG" "$USB_DST/probe_boot.log"; then
+                    LAST_BOOT_SIG="$CUR_SIG"
+                    DID_WRITE=1
+                fi
+            fi
+        fi
+
+        if [ "$DID_WRITE" -eq 1 ]; then
+            sync
+        fi
+    else
+        LAST_BOOT_SIG=""
     fi
     sleep 5
 done

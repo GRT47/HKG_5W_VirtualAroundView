@@ -9,11 +9,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
@@ -38,6 +36,8 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         public boolean liveRearWedge = true;
         public boolean showHudBadge = true;
         public boolean autoFallback = true;
+        public boolean debugLogging = false;
+        public boolean forceFallbackTest = false;
         public int targetFps = 10;
         public int maxDurationSec = 90;
         public int maxSessionMb = 40;
@@ -49,6 +49,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
 
     private final Config cfg;
     private final boolean liveMode;
+    private final boolean persistSession;
     private volatile int width;
     private volatile int height;
     private volatile int format;
@@ -101,7 +102,8 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
 
     public ProbeSession(Config cfg, Context ctx, RearCamera cam, int w, int h, int format) throws IOException {
         this.cfg = cfg;
-        this.liveMode = "vav_live_gl".equals(cfg.captureMode);
+        this.liveMode = RearCameraHooks.DEFAULT_CAPTURE_MODE.equals(cfg.captureMode);
+        this.persistSession = !this.liveMode || cfg.debugLogging;
         this.appContext = ctx;
         this.camera = cam;
         this.width = w > 0 ? w : 720;
@@ -113,44 +115,47 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         this.maxSessionBytes = Math.max(5, cfg.maxSessionMb) * 1024L * 1024L;
 
         final File root = new File(ROOT_DIR);
-        root.mkdirs();
-        if (!this.liveMode) {
-            enforceDiskBudget(root, TOTAL_BUDGET_BYTES);
-        } else {
-            Thread trimThread = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    enforceDiskBudget(root, TOTAL_BUDGET_BYTES);
-                }
-            }, "vav-disk-trim");
-            trimThread.setDaemon(true);
-            trimThread.start();
-        }
-
-        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
-        this.sessionDir = new File(root, "session-" + stamp);
+        String stampName = BootLogger.nextSessionDirName(System.currentTimeMillis());
+        this.sessionDir = new File(root, stampName);
         this.framesDir = new File(sessionDir, "frames");
-        this.sessionDir.mkdirs();
-        chmodWorldReadable(sessionDir);
 
-        if (!this.liveMode) {
-            this.framesDir.mkdirs();
-            chmodWorldReadable(framesDir);
-            this.framesCsv = new BufferedOutputStream(new FileOutputStream(new File(sessionDir, "frames.csv")), 8192);
-            this.framesCsv.write("seq,t_ms,width,height,format,raw_len,saved_type,file_name\n".getBytes("US-ASCII"));
-            if (cfg.enableHscan) {
-                this.hscanBin = new BufferedOutputStream(new FileOutputStream(new File(sessionDir, "hscan.bin")), 32768);
+        if (this.persistSession) {
+            root.mkdirs();
+            if (!this.liveMode) {
+                enforceDiskBudget(root, TOTAL_BUDGET_BYTES);
+            } else {
+                Thread trimThread = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        enforceDiskBudget(root, TOTAL_BUDGET_BYTES);
+                    }
+                }, "vav-disk-trim");
+                trimThread.setDaemon(true);
+                trimThread.start();
             }
-            this.frameSlot = new byte[Math.max(FrameEncoder.expectedSize(this.width, this.height, this.format), 720 * 480 * 4)];
-        }
 
-        this.telemetryCsv = new BufferedOutputStream(new FileOutputStream(new File(sessionDir, "telemetry.csv")), 16384);
-        this.telemetryCsv.write("t_ms,fn_hex,gear,whl_fl,whl_fr,whl_rl,whl_rr,sas_deg,sas_spd,ev_spd_kph,brake_bar,pas11_hex,rear_gear_api\n".getBytes("US-ASCII"));
+            this.sessionDir.mkdirs();
+            chmodWorldReadable(sessionDir);
+
+            if (!this.liveMode) {
+                this.framesDir.mkdirs();
+                chmodWorldReadable(framesDir);
+                this.framesCsv = new BufferedOutputStream(new FileOutputStream(new File(sessionDir, "frames.csv")), 8192);
+                this.framesCsv.write("seq,t_ms,width,height,format,raw_len,saved_type,file_name\n".getBytes("US-ASCII"));
+                if (cfg.enableHscan) {
+                    this.hscanBin = new BufferedOutputStream(new FileOutputStream(new File(sessionDir, "hscan.bin")), 32768);
+                }
+                this.frameSlot = new byte[Math.max(FrameEncoder.expectedSize(this.width, this.height, this.format), 720 * 480 * 4)];
+            }
+
+            this.telemetryCsv = new BufferedOutputStream(new FileOutputStream(new File(sessionDir, "telemetry.csv")), 16384);
+            this.telemetryCsv.write("t_ms,fn_hex,gear,whl_fl,whl_fr,whl_rl,whl_rr,sas_deg,sas_spd,ev_spd_kph,brake_bar,pas11_hex,rear_gear_api\n".getBytes("US-ASCII"));
+        }
         this.active = true;
 
         addEvent(String.format(Locale.US,
-                "session_start mode=%s layout=%s layer=%s lat=%dms fps=%d maxDur=%ds maxSize=%dMB cam=%dx%d fmt=%d",
-                cfg.captureMode, cfg.layoutMode, cfg.overlayLayer, cfg.cameraLatencyMs, cfg.targetFps, cfg.maxDurationSec, cfg.maxSessionMb, this.width, this.height, this.format));
+                "session_start mode=%s layout=%s layer=%s lat=%dms dbg=%s fps=%d maxDur=%ds maxSize=%dMB cam=%dx%d fmt=%d",
+                cfg.captureMode, cfg.layoutMode, cfg.overlayLayer, cfg.cameraLatencyMs, cfg.debugLogging, cfg.targetFps, cfg.maxDurationSec, cfg.maxSessionMb, this.width, this.height, this.format));
 
         if (!this.liveMode) {
             this.writerThread = new Thread(new Runnable() {
@@ -173,29 +178,31 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
             this.hscan.start();
         }
 
-        if (!this.liveMode) {
-            Thread diagThread = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    systemDiag = SystemInspector.collect(appContext, camera);
-                }
-            }, "vav-diag");
-            diagThread.setDaemon(true);
-            diagThread.start();
-        } else if (cachedDeviceSummary.length() > 0) {
-            this.systemDiag = cachedDeviceSummary;
-        } else {
-            Thread diagOnce = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    if (cachedDeviceSummary.length() == 0) {
-                        cachedDeviceSummary = SystemInspector.collect(appContext, null);
+        if (this.persistSession) {
+            if (!this.liveMode) {
+                Thread diagThread = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        systemDiag = SystemInspector.collect(appContext, camera);
                     }
-                    systemDiag = cachedDeviceSummary;
-                }
-            }, "vav-dev-diag");
-            diagOnce.setDaemon(true);
-            diagOnce.start();
+                }, "vav-diag");
+                diagThread.setDaemon(true);
+                diagThread.start();
+            } else if (cachedDeviceSummary.length() > 0) {
+                this.systemDiag = cachedDeviceSummary;
+            } else {
+                Thread diagOnce = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (cachedDeviceSummary.length() == 0) {
+                            cachedDeviceSummary = SystemInspector.collect(appContext, null);
+                        }
+                        systemDiag = cachedDeviceSummary;
+                    }
+                }, "vav-dev-diag");
+                diagOnce.setDaemon(true);
+                diagOnce.start();
+            }
         }
     }
 
@@ -261,6 +268,10 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     }
 
     public synchronized void dumpLogcatNow(String label) {
+        if (!persistSession) {
+            addEvent("logcat_dump(" + label + ") skipped_debug_off");
+            return;
+        }
         File lf = new File(sessionDir, "cam_logcat.txt");
         String status = SystemInspector.dumpCameraLogcat(lf, label);
         addEvent("logcat_dump(" + label + ") " + status);
@@ -294,12 +305,12 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
             OdometryTracker.Pose p = new OdometryTracker.Pose();
             odometry.latest(p);
             return String.format(Locale.US,
-                    "VAV v0.5 | %.0ffps KF:%d | G:%s %.1fkph | SAS:%s\u00b0 | %.1fm",
+                    "VAV 0.5.1 | %.0ffps KF:%d | G:%s %.1fkph | SAS:%s\u00b0 | %.1fm",
                     liveFps, liveFused, gStr, kph, sasStr, p.cumDistM);
         }
         String modeTag = shortModeTag();
         return String.format(Locale.US,
-                "VAV v0.5 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
+                "VAV 0.5.1 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
                 modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
@@ -507,6 +518,9 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
             lastReportedGear = s.gear;
             SplitScreenGuard.onGearChanged(s.gear);
         }
+        if (!persistSession) {
+            return;
+        }
         if (liveMode && writtenBytes > 4L * 1024L * 1024L) {
             return;
         }
@@ -554,6 +568,9 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
 
         if (hscan != null) {
             hscan.stop();
+        }
+        if (!persistSession) {
+            return;
         }
         if (liveMode) {
             Thread closeTask = new Thread(new Runnable() {
@@ -620,7 +637,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.0 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.1 Report ===\n");
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');
         sb.append(String.format(Locale.US, "duration_ms=%d stop_reason=%s\n", durMs, stopReason));
         sb.append(String.format(Locale.US,

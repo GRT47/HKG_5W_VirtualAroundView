@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.View;
 import android.view.WindowManager;
 import java.util.List;
 import java.util.Locale;
@@ -64,19 +65,20 @@ public final class VavLiveGlBridge {
     private int previewH = 480;
     private int previewFmt = ImageFormat.YUY2;
 
-    public static void awaitCameraClosed(long timeoutMs) {
-        if (!cameraClosing) return;
+    public static boolean awaitCameraClosed(long timeoutMs) {
+        if (!cameraClosing) return true;
         long deadline = SystemClock.uptimeMillis() + Math.max(0L, timeoutMs);
         synchronized (CAMERA_HW_LOCK) {
             while (cameraClosing) {
                 long rem = deadline - SystemClock.uptimeMillis();
-                if (rem <= 0L) break;
+                if (rem <= 0L) return false;
                 try {
                     CAMERA_HW_LOCK.wait(rem);
                 } catch (InterruptedException ignored) {
-                    break;
+                    return !cameraClosing;
                 }
             }
+            return !cameraClosing;
         }
     }
 
@@ -253,6 +255,20 @@ public final class VavLiveGlBridge {
                         if (cfg.autoFallback) {
                             triggerFallbackAsync(fallbackHandler, "vav_cam_start_failed");
                         }
+                    }
+                    return;
+                }
+
+                if (cfg.forceFallbackTest) {
+                    try {
+                        Thread.sleep(1000L);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                    if (!stopped && sess.isActive()) {
+                        sess.addEvent("vav_force_fallback_test");
+                        RearCameraHooks.logBoot("VavLiveGl force_fallback_test triggering stock fallback");
+                        triggerFallbackAsync(fallbackHandler, "force_fallback_test");
                     }
                     return;
                 }
@@ -540,22 +556,20 @@ public final class VavLiveGlBridge {
             try { st.setOnFrameAvailableListener(null); } catch (Throwable ignored) {}
         }
 
-        // Remove window immediately so gear-out clears in < 16 ms.
-        if (wm != null && gv != null) {
-            Runnable removeTask = new Runnable() {
+        // Hide view immediately (<16 ms) while keeping SurfaceTexture alive until Camera(0) closes cleanly.
+        if (gv != null) {
+            Runnable hideTask = new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        wm.removeViewImmediate(gv);
-                    } catch (Throwable ignored) {
-                        try { wm.removeView(gv); } catch (Throwable ignored2) {}
-                    }
+                        gv.setVisibility(View.INVISIBLE);
+                    } catch (Throwable ignored) {}
                 }
             };
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                removeTask.run();
+                hideTask.run();
             } else {
-                mainHandler.post(removeTask);
+                mainHandler.post(hideTask);
             }
         }
 
@@ -583,6 +597,18 @@ public final class VavLiveGlBridge {
                     }
                     if (st != null) {
                         try { st.release(); } catch (Throwable ignored) {}
+                    }
+                    if (wm != null && gv != null) {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    wm.removeViewImmediate(gv);
+                                } catch (Throwable ignored) {
+                                    try { wm.removeView(gv); } catch (Throwable ignored2) {}
+                                }
+                            }
+                        });
                     }
                 }
             }, "vav-cam-close");

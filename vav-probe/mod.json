@@ -1,7 +1,7 @@
 {
   "id": "vav-probe",
   "name": "Virtual Around View",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "hmgapi": ">=1.0.0",
   "live": true,
   "authors": ["local-dev"],

@@ -7,9 +7,10 @@ import android.hardware.RearCamera;
 import android.view.SurfaceHolder;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 import hmgapi.hook.Hooks;
 import hmgapi.hook.LoadedApp;
@@ -25,7 +26,16 @@ import hmgapi.hook.ModContext;
  *  With automatic fallback to stock RearCamera Direct Display on 0-frame or error.
  */
 public final class RearCameraHooks {
-    private static final long BOOT_LOG_MAX_BYTES = 256L * 1024L;
+    public static final String DEFAULT_CAPTURE_MODE = "vav_live_gl";
+    private static final String CAMERA_ACTIVE_FLAG = ProbeSession.ROOT_DIR + "/.camera_active";
+    private static final ExecutorService FLAG_EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "vav-flag");
+            t.setDaemon(true);
+            return t;
+        }
+    });
     private static final ThreadLocal<Boolean> IN_INTERNAL = new ThreadLocal<Boolean>() {
         @Override
         protected Boolean initialValue() {
@@ -42,6 +52,7 @@ public final class RearCameraHooks {
     private static volatile RearCamera id1OpenedCamera;
     private static volatile int id1OpenedId = -1;
     private static volatile RearCamera glRearCam;
+    private static volatile RearCamera.Parameters cachedStockParams;
     private static volatile boolean replacedByStdCam;
     private static volatile boolean glOwnedCamera;
     private static volatile boolean startPreviewHooked;
@@ -65,7 +76,10 @@ public final class RearCameraHooks {
         if (installed) return;
         installed = true;
 
-        logBoot("RearCameraHooks.install v0.5.0 in " + app.packageName + " (" + app.processName + ")");
+        BootLogger.installCrashFlushHandler();
+        syncFileLogging(mod);
+        setCameraActiveFlag(false);
+        logBoot("RearCameraHooks.install v0.5.1 in " + app.packageName + " (" + app.processName + ")");
         SplitScreenGuard.installHooks(app.classLoader);
         VavGlRenderer.prewarmAsync(app.context);
         Class<?> rcCls;
@@ -86,9 +100,17 @@ public final class RearCameraHooks {
 
     public static synchronized void onConfigOrEnableChanged(ModContext mod) {
         modCtx = mod;
+        syncFileLogging(mod);
         if (!mod.enabled()) {
             stopEverything("mod_disabled", false);
         }
+    }
+
+    private static void syncFileLogging(ModContext mod) {
+        if (mod == null) return;
+        String mode = mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE);
+        boolean dbg = mod.settingBoolean("debug_logging", false);
+        BootLogger.setFileLoggingEnabled(dbg || !DEFAULT_CAPTURE_MODE.equals(mode));
     }
 
     private static void hookOpen(Class<?> rcCls) {
@@ -100,7 +122,7 @@ public final class RearCameraHooks {
                 try {
                     ModContext mod = modCtx;
                     if (mod == null || !mod.enabled()) return;
-                    String mode = mod.settingString("capture_mode", "rearcam_id1_gl");
+                    String mode = mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE);
                     int targetId = "rearcam_id1_gl".equals(mode) ? 1
                             : ("rearcam_id2_gl".equals(mode) ? 2 : -1);
                     if (targetId > 0) {
@@ -136,12 +158,23 @@ public final class RearCameraHooks {
                 try {
                     Object res = param.getResult();
                     if (res instanceof RearCamera) {
-                        activeCamera = (RearCamera) res;
+                        RearCamera rc = (RearCamera) res;
+                        activeCamera = rc;
                         replacedByStdCam = false;
                         glOwnedCamera = false;
                         if (res != id1OpenedCamera) {
                             id1OpenedCamera = null;
                             id1OpenedId = -1;
+                        }
+                        IN_INTERNAL.set(Boolean.TRUE);
+                        try {
+                            RearCamera.Parameters p = rc.getParameters();
+                            if (p != null) {
+                                cachedStockParams = p;
+                            }
+                        } catch (Throwable ignored) {
+                        } finally {
+                            IN_INTERNAL.set(Boolean.FALSE);
                         }
                         logBoot("RearCamera.open() -> " + res + " gear=" + safeGear() + " type=" + safeCamType());
                     }
@@ -180,7 +213,17 @@ public final class RearCameraHooks {
             protected void beforeHookedMethod(Param param) {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
                 if (replacedByStdCam && param.thisObject == activeCamera) {
-                    param.setResult(null);
+                    param.setResult(cachedStockParams);
+                }
+            }
+
+            @Override
+            protected void afterHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                if ((replacedByStdCam || glOwnedCamera) && param.thisObject == activeCamera) return;
+                Object res = param.getResult();
+                if (res instanceof RearCamera.Parameters) {
+                    cachedStockParams = (RearCamera.Parameters) res;
                 }
             }
         });
@@ -201,6 +244,7 @@ public final class RearCameraHooks {
                 try {
                     RearCamera.Parameters p = (RearCamera.Parameters) param.args[0];
                     if (p != null) {
+                        cachedStockParams = p;
                         RearCamera.Size sz = null;
                         RearCamera.Size ov = null;
                         int fmt = -1;
@@ -375,7 +419,8 @@ public final class RearCameraHooks {
 
         Context ctx = loadedApp != null ? loadedApp.context : null;
         final ProbeSession.Config cfg = readConfig(mod);
-        final boolean liveMode = "vav_live_gl".equals(cfg.captureMode);
+        setCameraActiveFlag(true);
+        final boolean liveMode = DEFAULT_CAPTURE_MODE.equals(cfg.captureMode);
 
         int w = lastStockW > 0 ? lastStockW : 1140;
         int h = lastStockH > 0 ? lastStockH : 720;
@@ -584,6 +629,8 @@ public final class RearCameraHooks {
 
         stopCaptureBridges();
         SplitScreenGuard.onVavStop();
+        boolean closed = VavLiveGlBridge.awaitCameraClosed(1500L);
+        expectedSess.addEvent("stock_dd_await_close ok=" + closed);
 
         glOwnedCamera = false;
         id1OpenedCamera = null;
@@ -591,7 +638,24 @@ public final class RearCameraHooks {
 
         IN_INTERNAL.set(Boolean.TRUE);
         try {
-            RearCamera fb = RearCamera.open();
+            RearCamera fb = null;
+            Throwable openErr = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    fb = RearCamera.open();
+                    if (fb != null) break;
+                } catch (Throwable t) {
+                    openErr = t;
+                }
+                if (attempt == 0) {
+                    expectedSess.addEvent("stock_dd_open_retry");
+                    try { Thread.sleep(200L); } catch (InterruptedException ignored) {}
+                    VavLiveGlBridge.awaitCameraClosed(800L);
+                }
+            }
+            if (fb == null && openErr != null) {
+                throw openErr;
+            }
             if (fb != null) {
                 try {
                     RearCamera.Parameters p = fb.getParameters();
@@ -651,6 +715,9 @@ public final class RearCameraHooks {
             s.stop(reason);
             logBoot("session stopped (" + reason + "): " + s.sessionDir().getName());
         }
+        if (!keepPendingIdOpen) {
+            setCameraActiveFlag(false);
+        }
     }
 
     private static void stopCaptureBridges() {
@@ -673,7 +740,7 @@ public final class RearCameraHooks {
 
     private static ProbeSession.Config readConfig(ModContext mod) {
         ProbeSession.Config cfg = new ProbeSession.Config();
-        cfg.captureMode = mod.settingString("capture_mode", "vav_live_gl");
+        cfg.captureMode = mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE);
         cfg.previewSize = mod.settingString("preview_size", "720x480");
         cfg.layoutMode = mod.settingString("layout_mode", "split_1140_640");
         cfg.overlayLayer = mod.settingString("overlay_layer", "rear_camera");
@@ -682,12 +749,42 @@ public final class RearCameraHooks {
         cfg.liveRearWedge = mod.settingBoolean("live_rear_wedge", true);
         cfg.showHudBadge = mod.settingBoolean("show_hud_badge", true);
         cfg.autoFallback = mod.settingBoolean("auto_fallback", true);
+        cfg.debugLogging = mod.settingBoolean("debug_logging", false);
+        cfg.forceFallbackTest = mod.settingBoolean("force_fallback_test", false);
         cfg.targetFps = parseIntSafe(mod.settingString("target_fps", "10"), 10);
         cfg.maxDurationSec = parseIntSafe(mod.settingString("max_duration_sec", "90"), 90);
         cfg.maxSessionMb = parseIntSafe(mod.settingString("max_session_mb", "40"), 40);
         cfg.dumpRawFrames = mod.settingBoolean("dump_raw_frames", true);
         cfg.enableHscan = mod.settingBoolean("enable_hscan", true);
+        BootLogger.setFileLoggingEnabled(cfg.debugLogging || !DEFAULT_CAPTURE_MODE.equals(cfg.captureMode));
         return cfg;
+    }
+
+    private static void setCameraActiveFlag(final boolean active) {
+        FLAG_EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File f = new File(CAMERA_ACTIVE_FLAG);
+                    if (active) {
+                        File parent = f.getParentFile();
+                        if (parent != null && !parent.exists()) {
+                            parent.mkdirs();
+                        }
+                        FileOutputStream fos = new FileOutputStream(f, false);
+                        try {
+                            fos.write((android.os.Process.myPid() + "\n").getBytes("US-ASCII"));
+                        } finally {
+                            fos.close();
+                        }
+                        f.setReadable(true, false);
+                    } else if (f.exists()) {
+                        f.delete();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 
     private static int parseIntSafe(String s, int def) {
@@ -716,25 +813,11 @@ public final class RearCameraHooks {
         try { return RearCamera.getCameraType(); } catch (Throwable t) { return -99; }
     }
 
-    public static synchronized void logBoot(String msg) {
+    public static void logBoot(String msg) {
         ModContext m = modCtx;
         if (m != null) {
             m.log(msg);
         }
-        try {
-            File dir = new File(ProbeSession.ROOT_DIR);
-            dir.mkdirs();
-            File f = new File(dir, "probe_boot.log");
-            if (f.exists() && f.length() > BOOT_LOG_MAX_BYTES) {
-                f.delete();
-            }
-            String stamp = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new Date());
-            String line = stamp + " " + msg + "\n";
-            FileOutputStream fos = new FileOutputStream(f, true);
-            fos.write(line.getBytes("UTF-8"));
-            fos.close();
-            f.setReadable(true, false);
-        } catch (Throwable ignored) {
-        }
+        BootLogger.log(msg);
     }
 }
