@@ -1,8 +1,20 @@
-# HKG Virtual Around View (`vav-probe` v0.5.8)
+# HKG Virtual Around View (`vav-probe` v0.5.9)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
 순정 `RearCamera(0)` Direct Display 대신 `Camera(0) -> SurfaceTexture` 제로 카피 GPU 경로(`vav_live_gl`, 기본)로 좌측 라이브 후방 영상(`1140x720` 또는 `1280x720`)과 우측 자차 중심 탑뷰 BEV(`640x720`)를 분할 렌더링하며, `hscan_mux` 실시간 오도메트리(`WHL_SPD11`, `SAS11`, `VCU1`)로 누적한 바닥 모자이크 위에 순정 `cam_pdw_car` 탑다운 차량 스프라이트와 동적 Ackermann 조향 궤적을 합성합니다.
+
+---
+
+## v0.5.9 (어라운드뷰 화질·방향 보정)
+
+- **주행 중 `D <-> R` 변속 반대 방향 스크롤 고착 해소 (`OdometryTracker`)**:
+  - 기존 `prevVKph <= 0.40 kph` 상한 조건을 제거하고, 완전 정차(`<= 0.18 kph`), 속도 저점 반등(속도 상한 없음), `0.35 kph` 이하 저속 반전 정체(`>= 220 ms`), `1,800 ms` 안전 타임아웃을 결합해 `0.5 kph` 등 높은 최저속도 변속에서도 진행 부호가 즉시 전환됩니다.
+- **`1024x1024` + `GL_DEPTH_COMPONENT16` 화질 보호 FBO (`VavMesh` + `VavGlRenderer`)**:
+  - 월드 FBO 해상도를 `512x512` -> `1024x1024` (`72.7 px/m`)로 4배 확대하고, 정점별 화질 깊이(`qDepth`, `dBeh=0.58 m` 부근 최적) 기반 하드웨어 깊이 테스트로 근거리 선명 픽셀이 원거리 흐린 프레임·3D 차체에 덮이지 않도록 보호합니다.
+  - 퓨즈 범위(`dBeh 0.16~2.05 m`, `|y| <= 1.95 m`)와 직후방 라이브 웨지(`0.16~0.85 m`, `alpha=0.82`)를 다듬어 이중상 잔상과 외곽 3D 번짐을 줄이고, `SurfaceTexture.getTimestamp()` 기반 포즈 매칭 + `camera_latency_ms` 기본값을 `60 ms`로 조정했습니다.
+- **2단계 가이드라인 마스킹**:
+  - 빨강·파랑 가이드라인 및 테두리는 타이트 스텝으로 무조건 제거하고, 노랑만 넓은 스텝(`2.2x`)으로 블록 판별(`ySolid`)을 수행해 `~10 px` 노란 가이드라인은 지우되 **`~45 px` 노란 스토퍼·주황 바닥 마킹은 보존**합니다.
 
 ---
 
@@ -72,6 +84,14 @@
 ### 4. 카메라 캘리브레이션, PGS 가이드라인/범퍼 마스크 및 단일 프레임 역투영
 ![캘리브레이션 및 마스크 검증](docs/images/01_calibration_check.jpg)
 
+### 5. `v0.5.8` 실차 화면 vs `v0.5.9` 보정 시뮬레이션 비교 (36.6초 실차 주차 영상 리플레이)
+실차 `v0.5.8` 주행 촬영 영상(`1140x720` 좌측 라이브 + `640x720` 우측 어라운드뷰)을 화면 투시 정류한 뒤 `v0.5.9` GPU 보정 파이프라인을 적용해 비교한 결과입니다. (해당 주행은 `debug_logging=off` 상태였으므로 궤적은 정류 영상의 2-DOF BEV 비주얼 오도메트리로 복원했습니다.)
+
+- `t=13~18.5s` `D -> R` 변속 반대 스크롤 고착 해소, 흰색 주차선·주황 바닥 화살표·노란 스토퍼 선명도 개선 확인
+![v0.5.8 실차 vs v0.5.9 시뮬레이션 비교](docs/images/05_v058_vs_v059_comparison.jpg)
+
+![v0.5.9 전체 월드 BEV 모자이크 및 복원 궤적](docs/images/06_v059_world_mosaic.jpg)
+
 ---
 
 ## 모듈 설정 (`vav-probe/settings.json`)
@@ -82,7 +102,7 @@
 | `layout_mode` | `split_1140_640` | 분할화면 레이아웃 (`1140x720 + 640x720` 좌측 순정 버튼 유지 / `1280x720 + 640x720` 전체화면) |
 | `overlay_layer` | `rear_camera` | 윈도우 레이어 (`rear_camera` + `SplitScreenGuard` / `above_split` 2045/2046 시도 후 2035 폴백) |
 | `preview_size` | `720x480` | 카메라 해상도 (`720x480`, `640x480`, `1280x720`, `default`) |
-| `camera_latency_ms` | `120` | 카메라-CAN 지연 보정 (`0`, `60`, `120`, `200`, `350` ms) |
+| `camera_latency_ms` | `60` | 카메라-CAN 지연 보정 (`0`, `30`, `60`, `120`, `200`, `350` ms) |
 | `preview_format` | `default` | YUY2 (자동 + YUY2 재오픈 재시도, 권장; `nv21`/`yv12`는 Gen5W 진단 전용) |
 | `live_rear_wedge` | `true` | 후방 범퍼 직후 라이브 바닥 스트립 합성 |
 | `auto_fallback` | `true` | 3.0초 내 프레임 미수신 시 순정 Direct Display 자동 복귀 |
@@ -103,22 +123,22 @@ powershell -ExecutionPolicy Bypass -File scripts\package-usb.ps1
 ```
 
 빌드 산출물 (`out\dist\`):
-- `vav-probe-0.5.8-hmgapi-usb.zip` — HMG-API 앱의 **Check USB updates**로 설치
-- `vav-probe-0.5.8-nemesis.zip` — NEMESIS USB 자동 설치
-- `vav-probe-0.5.8-nemesis-package.zip` — 단일 NEMESIS 패키지 아카이브
+- `vav-probe-0.5.9-hmgapi-usb.zip` — HMG-API 앱의 **Check USB updates**로 설치
+- `vav-probe-0.5.9-nemesis.zip` — NEMESIS USB 자동 설치
+- `vav-probe-0.5.9-nemesis-package.zip` — 단일 NEMESIS 패키지 아카이브
 
 ---
 
 ## 설치 방법
 
 ### 방법 A: HMG-API USB 업데이트 (권장)
-1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.8-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
-   - `USB:\HMGAPI\updates\vav-probe-0.5.8.zip`
+1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.9-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
+   - `USB:\HMGAPI\updates\vav-probe-0.5.9.zip`
    - `USB:\VAV_PROBE\.keep`
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 
 ### 방법 B: NEMESIS USB 자동 설치
-1. `vav-probe-0.5.8-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
+1. `vav-probe-0.5.9-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
 2. 차량 USB 포트에 연결해 NEMESIS 설치를 진행하고, 로그 동기화가 필요하면 USB 루트에 `VAV_PROBE` 폴더를 유지합니다.
 
 ---
