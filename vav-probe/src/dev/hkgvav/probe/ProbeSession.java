@@ -68,7 +68,15 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     private final StringBuilder extraDiag = new StringBuilder();
     private final CanSignals signals = new CanSignals();
     private final OdometryTracker odometry = new OdometryTracker();
-    private HscanTelemetry hscan;
+    private final PerfMetrics perf = new PerfMetrics();
+    private final HscanTelemetry hscan;
+    private final boolean ownsHscan;
+    private final long hscanBaseBytes;
+    private final long hscanBasePkts;
+    private final long hscanBaseBad;
+    private final long hscanBaseResyncs;
+    private final long hscanBaseRecords;
+    private volatile boolean sfRequested;
 
     private OutputStream framesCsv;
     private OutputStream telemetryCsv;
@@ -101,6 +109,10 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     private volatile String systemDiag = "";
 
     public ProbeSession(Config cfg, Context ctx, RearCamera cam, int w, int h, int format) throws IOException {
+        this(cfg, ctx, cam, w, h, format, null);
+    }
+
+    public ProbeSession(Config cfg, Context ctx, RearCamera cam, int w, int h, int format, HscanTelemetry sharedHscan) throws IOException {
         this.cfg = cfg;
         this.liveMode = RearCameraHooks.DEFAULT_CAPTURE_MODE.equals(cfg.captureMode);
         this.persistSession = !this.liveMode || cfg.debugLogging;
@@ -113,6 +125,11 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         this.intervalMs = Math.max(20L, 1000L / Math.max(1, cfg.targetFps));
         this.maxDurationMs = Math.max(10, cfg.maxDurationSec) * 1000L;
         this.maxSessionBytes = Math.max(5, cfg.maxSessionMb) * 1024L * 1024L;
+
+        Runtime rt = Runtime.getRuntime();
+        this.perf.initProcessInfo(android.os.Process.myPid(),
+                (rt.totalMemory() - rt.freeMemory()) / 1024L,
+                rt.maxMemory() / 1024L);
 
         final File root = new File(ROOT_DIR);
         String stampName = BootLogger.nextSessionDirName(System.currentTimeMillis());
@@ -171,11 +188,39 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
 
         if (cfg.enableHscan) {
             this.signals.setSink(this);
-            this.hscan = new HscanTelemetry(this.signals);
-            if (!this.liveMode) {
-                this.hscan.setRawTap(this);
+            if (sharedHscan != null) {
+                this.hscan = sharedHscan;
+                this.ownsHscan = false;
+                this.hscanBaseBytes = sharedHscan.bytesRead();
+                this.hscanBasePkts = sharedHscan.framer().packets();
+                this.hscanBaseBad = sharedHscan.framer().badPackets();
+                this.hscanBaseResyncs = sharedHscan.framer().resyncs();
+                this.hscanBaseRecords = sharedHscan.framer().records();
+                if (!this.liveMode) {
+                    this.hscan.setRawTap(this);
+                }
+                this.hscan.setRecordListener(this.signals);
+            } else {
+                this.hscan = new HscanTelemetry(this.signals);
+                this.ownsHscan = true;
+                this.hscanBaseBytes = 0L;
+                this.hscanBasePkts = 0L;
+                this.hscanBaseBad = 0L;
+                this.hscanBaseResyncs = 0L;
+                this.hscanBaseRecords = 0L;
+                if (!this.liveMode) {
+                    this.hscan.setRawTap(this);
+                }
+                this.hscan.start();
             }
-            this.hscan.start();
+        } else {
+            this.hscan = null;
+            this.ownsHscan = false;
+            this.hscanBaseBytes = 0L;
+            this.hscanBasePkts = 0L;
+            this.hscanBaseBad = 0L;
+            this.hscanBaseResyncs = 0L;
+            this.hscanBaseRecords = 0L;
         }
 
         if (this.persistSession) {
@@ -212,6 +257,59 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
 
     public OdometryTracker odometry() {
         return odometry;
+    }
+
+    public PerfMetrics perf() {
+        return perf;
+    }
+
+    public boolean isPersistSession() {
+        return persistSession;
+    }
+
+    public long durationMs() {
+        return Math.max(1L, SystemClock.uptimeMillis() - t0Ms);
+    }
+
+    public int width() {
+        return width;
+    }
+
+    public int height() {
+        return height;
+    }
+
+    public int format() {
+        return format;
+    }
+
+    public void requestSurfaceFlingerDumpAsync() {
+        if (!persistSession || sfRequested) return;
+        sfRequested = true;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String res = SystemInspector.captureSurfaceFlinger(new File(sessionDir, "surfaceflinger.txt"));
+                perf.setSfStatus(res);
+                if ("empty".equals(res) || res.startsWith("err:")) {
+                    try {
+                        File req = new File(ROOT_DIR, ".sf_req");
+                        FileOutputStream fos = new FileOutputStream(req, false);
+                        try {
+                            fos.write((sessionDir.getAbsolutePath() + "\n").getBytes("UTF-8"));
+                        } finally {
+                            fos.close();
+                        }
+                        chmodWorldReadable(req);
+                        perf.setSfStatus("root_req");
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "vav-sf-dump");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.setDaemon(true);
+        t.start();
     }
 
     public void onLiveGlFrame(long avail, int fused, float fps) {
@@ -265,6 +363,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
 
     public void markFallbackTriggered() {
         this.fallbackTriggered = true;
+        this.perf.markFallbackTriggered();
     }
 
     public synchronized void dumpLogcatNow(String label) {
@@ -302,15 +401,14 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                 : 0.5 * (s.whlRl + s.whlRr);
         String sasStr = Double.isNaN(s.sasDeg) ? "---" : String.format(Locale.US, "%+.0f", s.sasDeg);
         if (liveMode && !fallbackTriggered) {
-            OdometryTracker.Pose p = new OdometryTracker.Pose();
-            odometry.latest(p);
             return String.format(Locale.US,
-                    "VAV 0.5.1 | %.0ffps KF:%d | G:%s %.1fkph | SAS:%s\u00b0 | %.1fm",
-                    liveFps, liveFused, gStr, kph, sasStr, p.cumDistM);
+                    "VAV 0.5.2 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f",
+                    perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
+                    perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph);
         }
         String modeTag = shortModeTag();
         return String.format(Locale.US,
-                "VAV 0.5.1 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
+                "VAV 0.5.2 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
                 modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
@@ -567,8 +665,14 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         }
 
         if (hscan != null) {
-            hscan.stop();
+            hscan.setRawTap(null);
+            hscan.setRecordListener(null);
+            if (ownsHscan) {
+                hscan.stop();
+            }
         }
+        Runtime rt = Runtime.getRuntime();
+        perf.setHeapEndKb((rt.totalMemory() - rt.freeMemory()) / 1024L);
         if (!persistSession) {
             return;
         }
@@ -637,7 +741,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.1 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.2 Report ===\n");
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');
         sb.append(String.format(Locale.US, "duration_ms=%d stop_reason=%s\n", durMs, stopReason));
         sb.append(String.format(Locale.US,
@@ -651,13 +755,19 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                 rxFrames, rxFps, savedFrames, actualFps, droppedFrames, writtenBytes / 1024L));
         sb.append("frame0_summary=").append(frame0Summary).append('\n');
 
+        sb.append('\n').append(perf.reportSection(durMs));
+
         sb.append("\n=== HSCAN Telemetry Summary ===\n");
         if (hscan != null) {
             sb.append(String.format(Locale.US,
                     "connected=%s connects=%d bytes=%d packets=%d bad=%d resyncs=%d records=%d err=%s\n",
-                    hscan.isConnected(), hscan.connects(), hscan.bytesRead(),
-                    hscan.framer().packets(), hscan.framer().badPackets(),
-                    hscan.framer().resyncs(), hscan.framer().records(), hscan.lastError()));
+                    hscan.isConnected(), hscan.connects(),
+                    Math.max(0L, hscan.bytesRead() - hscanBaseBytes),
+                    Math.max(0L, hscan.framer().packets() - hscanBasePkts),
+                    Math.max(0L, hscan.framer().badPackets() - hscanBaseBad),
+                    Math.max(0L, hscan.framer().resyncs() - hscanBaseResyncs),
+                    Math.max(0L, hscan.framer().records() - hscanBaseRecords),
+                    hscan.lastError()));
         } else {
             sb.append("enable_hscan=false\n");
         }

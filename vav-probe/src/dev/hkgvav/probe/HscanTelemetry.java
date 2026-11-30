@@ -8,7 +8,8 @@ import java.io.InputStream;
 
 /**
  * Read-only client for the head unit's abstract socket "hscan_mux".
- * Runs on a dedicated daemon thread and never blocks the caller.
+ * Can stay persistently connected across reverse sessions to detect R-gear entry timing
+ * with zero allocations and dynamically dispatch records to an active session's listener.
  */
 public final class HscanTelemetry implements Runnable {
     public static final String SOCKET = "hscan_mux";
@@ -17,9 +18,14 @@ public final class HscanTelemetry implements Runnable {
         void onChunk(byte[] buf, int off, int len, long tMs);
     }
 
+    public interface GearTransitionListener {
+        void onGearRDetected(long uptimeMs);
+    }
+
     private final HscanFramer framer;
-    private final CanSignals signals;
     private final Object lock = new Object();
+    private volatile HscanFramer.RecordListener activeListener;
+    private volatile GearTransitionListener gearListener;
     private volatile RawTap rawTap;
     private volatile boolean stop;
     private volatile boolean connected;
@@ -27,11 +33,44 @@ public final class HscanTelemetry implements Runnable {
     private volatile long bytesRead;
     private volatile long lastDataMs;
     private volatile String lastError = "";
+    private int lastWatcherGear = -1;
     private Thread thread;
 
-    public HscanTelemetry(CanSignals signals) {
-        this.signals = signals;
-        this.framer = new HscanFramer(signals);
+    public HscanTelemetry() {
+        this((HscanFramer.RecordListener) null);
+    }
+
+    public HscanTelemetry(HscanFramer.RecordListener initialListener) {
+        this.activeListener = initialListener;
+        this.framer = new HscanFramer(new HscanFramer.RecordListener() {
+            @Override
+            public void onRecord(int fn, byte[] buf, int off, int len, long tMs) {
+                if ((fn & 0xFF) == CanSignals.FN_VCU1 && len >= 6) {
+                    int gear = (buf[off + 1] >> 3) & 0x0F;
+                    if (gear != lastWatcherGear) {
+                        lastWatcherGear = gear;
+                        if (gear == 7) {
+                            GearTransitionListener gl = gearListener;
+                            if (gl != null) {
+                                gl.onGearRDetected(tMs);
+                            }
+                        }
+                    }
+                }
+                HscanFramer.RecordListener l = activeListener;
+                if (l != null) {
+                    l.onRecord(fn, buf, off, len, tMs);
+                }
+            }
+        });
+    }
+
+    public void setRecordListener(HscanFramer.RecordListener listener) {
+        this.activeListener = listener;
+    }
+
+    public void setGearTransitionListener(GearTransitionListener listener) {
+        this.gearListener = listener;
     }
 
     public void setRawTap(RawTap tap) {

@@ -145,12 +145,15 @@ public final class VavLiveGlBridge {
                     st.setOnFrameAvailableListener(new SurfaceTexture.OnFrameAvailableListener() {
                         @Override
                         public void onFrameAvailable(SurfaceTexture surfaceTexture) {
+                            long nowMs = SystemClock.uptimeMillis();
+                            VavGlRenderer rnd = renderer;
+                            boolean wasPending = (rnd != null) && rnd.notifyFrameAvailable();
+                            sess.perf().onFrameArrival(wasPending, nowMs);
                             long c = ++availCount;
                             if (c == 1L) {
+                                sess.perf().markFirstAvail(nowMs, retriedNv21);
                                 sess.addEvent("vav_gl_first_frame");
                             }
-                            VavGlRenderer rnd = renderer;
-                            if (rnd != null) rnd.notifyFrameAvailable();
                             if (!stopped) gv.requestRender();
                         }
                     });
@@ -165,6 +168,13 @@ public final class VavLiveGlBridge {
                 public void onBlackFrameDetected() {
                     blackFrameDetected = true;
                     sess.addEvent("vav_gl_black_frame_detected");
+                }
+
+                @Override
+                public void onFrame30Reached() {
+                    if (sess.isPersistSession()) {
+                        sess.requestSurfaceFlingerDumpAsync();
+                    }
                 }
 
                 @Override
@@ -284,6 +294,7 @@ public final class VavLiveGlBridge {
                 if ((availCount == 0L || blackFrameDetected) && !retriedNv21) {
                     retriedNv21 = true;
                     String why = (availCount == 0L) ? "0frames_600ms" : "black_frame5";
+                    sess.perf().markRetryTriggered(SystemClock.uptimeMillis(), why);
                     sess.addEvent("vav_cam_retry_nv21 reason=" + why);
                     RearCameraHooks.logBoot("VavLiveGl retrying Camera(0) NV21 reason=" + why);
                     releaseActiveCameraSync();
@@ -338,6 +349,9 @@ public final class VavLiveGlBridge {
                 sess.addEvent("vav_cam_open_null id=" + cameraId);
                 return false;
             }
+            if (!forceNv21) {
+                sess.perf().markCam0OpenOk(SystemClock.uptimeMillis());
+            }
             synchronized (lock) {
                 if (stopped) {
                     try { cam.release(); } catch (Throwable ignored) {}
@@ -390,6 +404,7 @@ public final class VavLiveGlBridge {
 
                 cam.setPreviewTexture(st);
                 cam.startPreview();
+                sess.perf().markCam0StartOk(SystemClock.uptimeMillis(), previewFmt, forceNv21);
                 sess.addEvent(String.format(Locale.US,
                         "vav_cam_startPreview ok id=%d %dx%d fmt=%d nv21Retry=%s",
                         cameraId, previewW, previewH, previewFmt, forceNv21));

@@ -289,6 +289,65 @@ public final class SystemInspector {
         }
     }
 
+    public static String captureSurfaceFlinger(File outFile) {
+        if (outFile == null) return "err:null_file";
+        Process proc = null;
+        try {
+            proc = Runtime.getRuntime().exec(new String[]{"dumpsys", "SurfaceFlinger"});
+            final InputStream is = proc.getInputStream();
+            final ByteArrayOutputStream baos = new ByteArrayOutputStream(16384);
+            final int maxBytes = 256 * 1024;
+            Thread reader = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    byte[] buf = new byte[4096];
+                    int total = 0;
+                    try {
+                        int n;
+                        while ((n = is.read(buf)) >= 0) {
+                            if (n == 0) continue;
+                            int keep = Math.min(n, maxBytes - total);
+                            if (keep > 0) {
+                                baos.write(buf, 0, keep);
+                                total += keep;
+                            }
+                            if (total >= maxBytes) {
+                                break;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "vav-sf-read");
+            reader.setDaemon(true);
+            reader.start();
+            reader.join(2000L);
+            if (proc != null) {
+                try { proc.destroy(); } catch (Throwable ignored) {}
+            }
+            if (reader.isAlive()) {
+                try { reader.join(200L); } catch (Throwable ignored) {}
+            }
+            byte[] data = baos.toByteArray();
+            if (data.length == 0) {
+                return "empty";
+            }
+            FileOutputStream fos = new FileOutputStream(outFile, false);
+            try {
+                fos.write(data);
+            } finally {
+                fos.close();
+            }
+            outFile.setReadable(true, false);
+            return "ok:" + data.length;
+        } catch (Throwable t) {
+            if (proc != null) {
+                try { proc.destroy(); } catch (Throwable ignored) {}
+            }
+            return "err:" + t.getClass().getSimpleName();
+        }
+    }
+
     private interface Getter {
         String get();
     }

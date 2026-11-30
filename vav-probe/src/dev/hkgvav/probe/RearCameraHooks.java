@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.RearCamera;
+import android.os.SystemClock;
 import android.view.SurfaceHolder;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -63,6 +64,11 @@ public final class RearCameraHooks {
     private static volatile int lastOverlayY = 0;
 
     private static volatile ProbeSession activeSession;
+    private static volatile HscanTelemetry sharedHscan;
+    private static volatile long lastGearRMs = -1L;
+    private static volatile long pendingOpenInMs = -1L;
+    private static volatile long pendingOpenOutMs = -1L;
+    private static volatile long pendingStartInMs = -1L;
     private static volatile StdCameraBridge stdBridge;
     private static volatile RearCamId1GlBridge glBridge;
     private static volatile VavLiveGlBridge vavLiveBridge;
@@ -79,7 +85,19 @@ public final class RearCameraHooks {
         BootLogger.installCrashFlushHandler();
         syncFileLogging(mod);
         setCameraActiveFlag(false);
-        logBoot("RearCameraHooks.install v0.5.1 in " + app.packageName + " (" + app.processName + ")");
+        logBoot("RearCameraHooks.install v0.5.2 in " + app.packageName + " (" + app.processName + ")");
+
+        if (sharedHscan == null) {
+            HscanTelemetry hs = new HscanTelemetry();
+            hs.setGearTransitionListener(new HscanTelemetry.GearTransitionListener() {
+                @Override
+                public void onGearRDetected(long uptimeMs) {
+                    lastGearRMs = uptimeMs;
+                }
+            });
+            hs.start();
+            sharedHscan = hs;
+        }
         SplitScreenGuard.installHooks(app.classLoader);
         VavGlRenderer.prewarmAsync(app.context);
         Class<?> rcCls;
@@ -118,6 +136,7 @@ public final class RearCameraHooks {
             @Override
             protected void beforeHookedMethod(Param param) {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                pendingOpenInMs = SystemClock.uptimeMillis();
                 VavLiveGlBridge.awaitCameraClosed(1200L);
                 try {
                     ModContext mod = modCtx;
@@ -158,6 +177,7 @@ public final class RearCameraHooks {
                 try {
                     Object res = param.getResult();
                     if (res instanceof RearCamera) {
+                        pendingOpenOutMs = SystemClock.uptimeMillis();
                         RearCamera rc = (RearCamera) res;
                         activeCamera = rc;
                         replacedByStdCam = false;
@@ -188,6 +208,7 @@ public final class RearCameraHooks {
             @Override
             protected void beforeHookedMethod(Param param) {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                pendingOpenInMs = SystemClock.uptimeMillis();
                 VavLiveGlBridge.awaitCameraClosed(1200L);
             }
 
@@ -342,6 +363,7 @@ public final class RearCameraHooks {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
                 try {
                     if (!(param.thisObject instanceof RearCamera)) return;
+                    pendingStartInMs = SystemClock.uptimeMillis();
                     RearCamera cam = (RearCamera) param.thisObject;
                     activeCamera = cam;
                     boolean skipStock = startModeOnPreview(cam, "startPreview.before");
@@ -358,6 +380,7 @@ public final class RearCameraHooks {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
                 ProbeSession s = activeSession;
                 if (s != null && s.isActive()) {
+                    s.perf().applyEntryMarks(-1L, -1L, -1L, -1L, SystemClock.uptimeMillis());
                     s.addEvent("startPreview.after replaced=" + replacedByStdCam + " gl=" + glOwnedCamera + " id=" + id1OpenedId);
                 }
             }
@@ -440,11 +463,18 @@ public final class RearCameraHooks {
 
         final ProbeSession sess;
         try {
-            sess = new ProbeSession(cfg, ctx, cam, w, h, fmt);
+            sess = new ProbeSession(cfg, ctx, cam, w, h, fmt, sharedHscan);
         } catch (Throwable t) {
             logBoot("ProbeSession init err: " + t);
             return false;
         }
+        long startIn = pendingStartInMs > 0L ? pendingStartInMs : SystemClock.uptimeMillis();
+        long gearR = lastGearRMs;
+        if (gearR <= 0L || (startIn - gearR) > 5000L) {
+            gearR = -1L;
+        }
+        lastGearRMs = -1L;
+        sess.perf().applyEntryMarks(gearR, pendingOpenInMs, pendingOpenOutMs, startIn, -1L);
         if (savedDiag.length() > 0) {
             sess.setSystemDiagSnapshot(savedDiag);
         }
@@ -453,6 +483,7 @@ public final class RearCameraHooks {
 
         if ("telemetry_only".equals(cfg.captureMode)) {
             sess.setActiveCallbackKind("telemetry_only");
+            sess.requestSurfaceFlingerDumpAsync();
             logBoot("session started in telemetry_only: " + sess.sessionDir().getName());
             return false;
         }
@@ -714,6 +745,9 @@ public final class RearCameraHooks {
             activeSession = null;
             s.stop(reason);
             logBoot("session stopped (" + reason + "): " + s.sessionDir().getName());
+            if (s.isPersistSession()) {
+                logBoot(s.perf().oneLineBootSummary(s.config().captureMode, s.width(), s.height(), s.format(), s.durationMs()));
+            }
         }
         if (!keepPendingIdOpen) {
             setCameraActiveFlag(false);

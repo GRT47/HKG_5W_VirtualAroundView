@@ -188,6 +188,7 @@ public final class HostTests {
         testOdometrySyntheticAndTroughReversal();
         testRun3HscanOdometryReplay();
         testBootLoggerAndSessionIds();
+        testPerfMetricsInstrumentation();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
 
@@ -458,5 +459,62 @@ public final class HostTests {
             tmp.delete();
         }
         System.out.println("HostTests: BootLogger + C5 session naming OK");
+    }
+
+    private static void testPerfMetricsInstrumentation() {
+        PerfMetrics pm = new PerfMetrics();
+        pm.initProcessInfo(1234, 8192L, 65536L);
+
+        // P1-1: Arrivals, drops, and fuse vs non-fuse draw times
+        for (int i = 0; i < 100; i++) {
+            pm.onFrameArrival(i % 5 == 0, 1000L + i * 16L);
+            boolean fuse = (i % 10 == 0);
+            pm.onRenderFrameStart(1002L + i * 16L, (1002L + i * 16L) * 1000000L);
+            pm.onDrawFrameEnd(fuse ? 14000L : 4000L, fuse);
+        }
+        check(pm.camArrivals() == 100L, "camArrivals == 100");
+        check(pm.camDrops() == 20L, "camDrops == 20");
+        check(pm.renFrames() == 100L, "renFrames == 100");
+        check(pm.fusedFrames() == 10L, "fusedFrames == 10");
+
+        // P1-2: SurfaceTexture timestamp domain + 16.7ms / 33.3ms interval histogram
+        long monoBase = 500000000000L;
+        for (int i = 0; i < 12; i++) {
+            long ts = monoBase + i * 16683333L; // 60Hz NTSC fields
+            pm.onSurfaceTextureTimestamp(ts, monoBase - 20000000000L, monoBase + i * 17000000L, monoBase - 5000000000L);
+        }
+        check("monotonic".equals(pm.tsDomain()), "domain classified as monotonic, got " + pm.tsDomain());
+        check(pm.ts10to20msCount() == 11L, "11 intervals in 10..20ms field bucket");
+        check(pm.ts20to40msCount() == 0L, "0 intervals in 20..40ms bucket");
+
+        // P1-3 + P1-4: Entry timeline + YUY2 fail -> NV21 retry
+        pm.applyEntryMarks(1000L, 1200L, 1280L, 1450L, 1520L);
+        pm.markCam0OpenOk(1490L);
+        pm.markCam0StartOk(1560L, 20, false);
+        pm.markRetryTriggered(2160L, "0frames_600ms");
+        pm.markCam0StartOk(2340L, 17, true);
+        pm.markFirstAvail(2375L, true);
+        pm.setHeapEndKb(9000L);
+        pm.setSfStatus("ok:4096");
+
+        String rep = pm.reportSection(5000L);
+        check(rep.contains("cam_arrivals=100"), "report has cam_arrivals");
+        check(rep.contains("drops=20"), "report has drops=20");
+        check(rep.contains("draw_fuse_ms(n=10):"), "report has fuse draw stats");
+        check(rep.contains("draw_nonfuse_ms(n=90):"), "report has non-fuse draw stats");
+        check(rep.contains("st_ts_domain=monotonic"), "report has ts domain");
+        check(rep.contains("b10_20=11"), "report has 10-20ms bucket");
+        check(rep.contains("gearR=0 rcOpenIn=200 rcOpenOut=280 rcStartIn=450 rcStartOut=520 cam0OpenOk=490 cam0StartOk=560 firstAvail=1375"),
+                "report has timeline: " + rep);
+        check(rep.contains("attempt1_fmt=20 ok=false"), "report has failed YUY2 attempt");
+        check(rep.contains("retry=true(0frames_600ms) retry_fmt=17 ok=true retryFrameDelayMs=35"),
+                "report has NV21 retry success: " + rep);
+        check(rep.contains("pid=1234 heap_start_kb=8192 heap_end_kb=9000 heap_max_kb=65536 sf=ok:4096"),
+                "report has P1-5 stats");
+
+        String sum = pm.oneLineBootSummary("vav_live_gl", 720, 480, 17, 5000L);
+        check(sum.contains("P1_SUM mode=vav_live_gl 720x480 fmt=17"), "summary header");
+        check(sum.contains("rToOpen=200") && sum.contains("retry=true"), "summary timeline & retry");
+        System.out.println("HostTests: PerfMetrics P1 instrumentation OK");
     }
 }

@@ -7,6 +7,7 @@ SRC_DIR="$PUB/vav_probe"
 HEARTBEAT="$SRC_DIR/sync_daemon.txt"
 BOOT_LOG="$SRC_DIR/probe_boot.log"
 ACTIVE_FLAG="$SRC_DIR/.camera_active"
+SF_REQ="$SRC_DIR/.sf_req"
 
 renice 19 $$ 2>/dev/null
 renice -n 19 -p $$ 2>/dev/null
@@ -111,6 +112,15 @@ resolve_usb_dst() {
 }
 
 while true; do
+    if [ -f "$SF_REQ" ]; then
+        IFS= read -r sf_dir < "$SF_REQ" 2>/dev/null
+        rm "$SF_REQ" 2>/dev/null
+        if [ -n "$sf_dir" ] && [ -d "$sf_dir" ]; then
+            dumpsys SurfaceFlinger > "$sf_dir/surfaceflinger.txt" 2>/dev/null
+            chmod 644 "$sf_dir/surfaceflinger.txt" 2>/dev/null
+        fi
+    fi
+
     if is_camera_active; then
         sleep 5
         continue
@@ -128,6 +138,8 @@ while true; do
                 sname="${sdir##*/}"
                 logcat -d -v time TCC_CAMERA_HAL:V TCC_V4l2_Camera:V TCC_CAMERA_MODULE:V TCC_RearCamera_HAL:V TCC_RearCamera_V4L2:V TCC_RearCamera_HAL_Module:V CameraService:V CameraClient:V RearCameraService:V RearCameraClient:V RearCamera-JNI:V gralloc:V BufferQueue:W GLSurfaceView:W Mali:W libEGL:W *:S > "$sdir/root_cam_logcat.txt" 2>/dev/null
                 chmod 644 "$sdir/root_cam_logcat.txt" 2>/dev/null
+                logcat -d -v time dalvikvm:D *:S | grep "GC_" > "$sdir/gc_logcat.txt" 2>/dev/null
+                chmod 644 "$sdir/gc_logcat.txt" 2>/dev/null
                 dmesg > "$sdir/dmesg.txt" 2>/dev/null
                 chmod 644 "$sdir/dmesg.txt" 2>/dev/null
                 copy_tree "$sdir" "$USB_DST/$sname"

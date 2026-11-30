@@ -14,6 +14,7 @@ import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.opengl.GLUtils;
 import android.opengl.Matrix;
+import android.os.Build;
 import android.os.SystemClock;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -59,6 +60,7 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
     public interface Callbacks {
         void onSurfaceTextureReady(SurfaceTexture st);
         void onBlackFrameDetected();
+        void onFrame30Reached();
         void onGlError(String detail);
     }
 
@@ -388,8 +390,10 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         return surfaceTexture;
     }
 
-    public void notifyFrameAvailable() {
+    public boolean notifyFrameAvailable() {
+        boolean wasPending = hasNewFrame;
         hasNewFrame = true;
+        return wasPending;
     }
 
     public void requestResetMosaic() {
@@ -457,23 +461,36 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
         SurfaceTexture st = this.surfaceTexture;
         if (st == null) return;
 
+        long drawStartNs = System.nanoTime();
+        PerfMetrics perf = (session != null) ? session.perf() : null;
+
         if (resetPending) {
             resetPending = false;
             lastMinCx = Integer.MIN_VALUE;
             hasFusedOnce = false;
         }
 
+        boolean didFuse = false;
         if (hasNewFrame) {
             hasNewFrame = false;
+            long stTsNs = 0L;
             try {
                 st.updateTexImage();
                 st.getTransformMatrix(texMat);
+                stTsNs = st.getTimestamp();
                 hasEverReceivedFrame = true;
             } catch (Throwable ignored) {
                 return;
             }
 
             long nowMs = SystemClock.uptimeMillis();
+            long nowNs = System.nanoTime();
+            long elNs = (Build.VERSION.SDK_INT >= 17) ? SystemClock.elapsedRealtimeNanos() : 0L;
+            if (perf != null) {
+                perf.onSurfaceTextureTimestamp(stTsNs, nowMs * 1000000L, nowNs, elNs);
+                perf.onRenderFrameStart(nowMs, nowNs);
+            }
+
             frameCount++;
             fpsWindowFrames++;
             long dtFps = nowMs - fpsWindowStartMs;
@@ -503,6 +520,7 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
                 lastFusedY = poseBuf.y;
                 lastFusedPsi = poseBuf.psi;
                 fusedKeyframes++;
+                didFuse = true;
             }
 
             if (session != null) {
@@ -524,6 +542,13 @@ public final class VavGlRenderer implements GLSurfaceView.Renderer {
 
         renderSplitDisplay(poseBuf);
 
+        if (perf != null) {
+            perf.onDrawFrameEnd((System.nanoTime() - drawStartNs) / 1000L, didFuse);
+        }
+
+        if (frameCount == 30L && callbacks != null) {
+            callbacks.onFrame30Reached();
+        }
         if (!sanityChecked && frameCount >= 5L) {
             sanityChecked = true;
             checkFrameSanity();
