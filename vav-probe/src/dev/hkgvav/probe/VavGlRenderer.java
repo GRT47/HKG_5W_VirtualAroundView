@@ -110,26 +110,36 @@ public final class VavGlRenderer {
             + "uniform vec4 uSteps;\n"      // stepXx, stepXy, stepYx, stepYy
             + "varying vec2 vCamUv;\n"
             + "varying vec2 vMeta;\n"
-            + "bool isGuide(vec3 c) {\n"
+            + "bool isRB(vec3 c) {\n"
             + "  bool bl = (c.b > 0.43) && ((c.b - c.r) > 0.21) && ((c.b - c.g) > 0.15);\n"
-            + "  bool rd = (c.r > 0.55) && (c.g < 0.40) && (c.b < 0.40) && ((c.r - c.g) > 0.30) && ((c.r - c.b) > 0.30);\n"
-            + "  bool yl = (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.26) && ((c.r - c.b) > 0.30)\n"
+            + "  bool rd = (c.r > 0.55) && (c.g < 0.42) && (c.b < 0.42) && ((c.r - c.g) > 0.28) && ((c.r - c.b) > 0.28);\n"
+            + "  return bl || rd;\n"
+            + "}\n"
+            + "bool isYL(vec3 c) {\n"
+            + "  return (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.26) && ((c.r - c.b) > 0.30)\n"
             + "            && ((c.r - c.g) < 0.15) && ((c.g - c.r) < 0.09);\n"
-            + "  return bl || rd || yl;\n"
             + "}\n"
             + "void main() {\n"
             + "  if (vMeta.x < 0.02 || vMeta.y <= 0.0) discard;\n"
             + "  vec4 c0 = texture2D(sCam, vCamUv);\n"
             + "  vec2 d1 = uSteps.xy + uSteps.zw;\n"
             + "  vec2 d2 = uSteps.xy - uSteps.zw;\n"
-            + "  bool g0 = isGuide(c0.rgb);\n"
-            + "  bool g1 = isGuide(texture2D(sCam, vCamUv - d1).rgb);\n"
-            + "  bool g2 = isGuide(texture2D(sCam, vCamUv + d1).rgb);\n"
-            + "  bool g3 = isGuide(texture2D(sCam, vCamUv - d2).rgb);\n"
-            + "  bool g4 = isGuide(texture2D(sCam, vCamUv + d2).rgb);\n"
-            + "  bool anyG = g0 || g1 || g2 || g3 || g4;\n"
-            + "  bool solidObj = g0 && g1 && g2 && g3 && g4;\n"
-            + "  if (anyG && !solidObj) discard;\n"
+            + "  vec3 s1 = texture2D(sCam, vCamUv - d1).rgb;\n"
+            + "  vec3 s2 = texture2D(sCam, vCamUv + d1).rgb;\n"
+            + "  vec3 s3 = texture2D(sCam, vCamUv - d2).rgb;\n"
+            + "  vec3 s4 = texture2D(sCam, vCamUv + d2).rgb;\n"
+            + "  if (isRB(c0.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)) discard;\n"
+            + "  bool yAny = isYL(c0.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4);\n"
+            + "  if (yAny) {\n"
+            + "    vec2 w1 = d1 * 2.2;\n"
+            + "    vec2 w2 = d2 * 2.2;\n"
+            + "    bool ySolid = isYL(c0.rgb)\n"
+            + "        && isYL(texture2D(sCam, vCamUv - w1).rgb)\n"
+            + "        && isYL(texture2D(sCam, vCamUv + w1).rgb)\n"
+            + "        && isYL(texture2D(sCam, vCamUv - w2).rgb)\n"
+            + "        && isYL(texture2D(sCam, vCamUv + w2).rgb);\n"
+            + "    if (!ySolid) discard;\n"
+            + "  }\n"
             + "  float glareW = (c0.r > 0.94 && c0.g > 0.94 && c0.b > 0.94) ? 0.25 : 1.0;\n"
             + "  float alpha = vMeta.x * glareW;\n"
             + "  if (alpha < 0.02) discard;\n"
@@ -183,26 +193,36 @@ public final class VavGlRenderer {
             + "uniform vec4 uSteps;\n"
             + "varying vec2 vCamUv;\n"
             + "varying float vAlpha;\n"
-            + "bool isGuide(vec3 c) {\n"
+            + "bool isRB(vec3 c) {\n"
             + "  bool bl = (c.b > 0.43) && ((c.b - c.r) > 0.21) && ((c.b - c.g) > 0.15);\n"
-            + "  bool rd = (c.r > 0.55) && (c.g < 0.40) && (c.b < 0.40) && ((c.r - c.g) > 0.30) && ((c.r - c.b) > 0.30);\n"
-            + "  bool yl = (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.26) && ((c.r - c.b) > 0.30)\n"
+            + "  bool rd = (c.r > 0.55) && (c.g < 0.42) && (c.b < 0.42) && ((c.r - c.g) > 0.28) && ((c.r - c.b) > 0.28);\n"
+            + "  return bl || rd;\n"
+            + "}\n"
+            + "bool isYL(vec3 c) {\n"
+            + "  return (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.26) && ((c.r - c.b) > 0.30)\n"
             + "            && ((c.r - c.g) < 0.15) && ((c.g - c.r) < 0.09);\n"
-            + "  return bl || rd || yl;\n"
             + "}\n"
             + "void main() {\n"
             + "  if (vAlpha < 0.01) discard;\n"
             + "  vec4 liveC = texture2D(sCam, vCamUv);\n"
             + "  vec2 d1 = uSteps.xy + uSteps.zw;\n"
             + "  vec2 d2 = uSteps.xy - uSteps.zw;\n"
-            + "  bool g0 = isGuide(liveC.rgb);\n"
-            + "  bool g1 = isGuide(texture2D(sCam, vCamUv - d1).rgb);\n"
-            + "  bool g2 = isGuide(texture2D(sCam, vCamUv + d1).rgb);\n"
-            + "  bool g3 = isGuide(texture2D(sCam, vCamUv - d2).rgb);\n"
-            + "  bool g4 = isGuide(texture2D(sCam, vCamUv + d2).rgb);\n"
-            + "  bool anyG = g0 || g1 || g2 || g3 || g4;\n"
-            + "  bool solidObj = g0 && g1 && g2 && g3 && g4;\n"
-            + "  if (anyG && !solidObj) discard;\n"
+            + "  vec3 s1 = texture2D(sCam, vCamUv - d1).rgb;\n"
+            + "  vec3 s2 = texture2D(sCam, vCamUv + d1).rgb;\n"
+            + "  vec3 s3 = texture2D(sCam, vCamUv - d2).rgb;\n"
+            + "  vec3 s4 = texture2D(sCam, vCamUv + d2).rgb;\n"
+            + "  if (isRB(liveC.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)) discard;\n"
+            + "  bool yAny = isYL(liveC.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4);\n"
+            + "  if (yAny) {\n"
+            + "    vec2 w1 = d1 * 2.2;\n"
+            + "    vec2 w2 = d2 * 2.2;\n"
+            + "    bool ySolid = isYL(liveC.rgb)\n"
+            + "        && isYL(texture2D(sCam, vCamUv - w1).rgb)\n"
+            + "        && isYL(texture2D(sCam, vCamUv + w1).rgb)\n"
+            + "        && isYL(texture2D(sCam, vCamUv - w2).rgb)\n"
+            + "        && isYL(texture2D(sCam, vCamUv + w2).rgb);\n"
+            + "    if (!ySolid) discard;\n"
+            + "  }\n"
             + "  gl_FragColor = vec4(liveC.rgb, vAlpha);\n"
             + "}\n";
 
@@ -956,8 +976,8 @@ public final class VavGlRenderer {
         GLES20.glUniform4f(fuseUPoseBase, baseX, baseY, (float) cs, (float) sn);
         GLES20.glUniform1f(fuseUWorldSize, WORLD_SIZE_M);
 
-        float dxN = 4.5f / 720.0f;
-        float dyN = 2.5f / 240.0f;
+        float dxN = 3.2f / 720.0f;
+        float dyN = 1.8f / 240.0f;
         GLES20.glUniform4f(fuseUSteps,
                 texMat[0] * dxN, texMat[1] * dxN,
                 texMat[4] * dyN, texMat[5] * dyN);
@@ -1098,8 +1118,8 @@ public final class VavGlRenderer {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
         GLES20.glUniform1i(wdgUSCam, 0);
         GLES20.glUniformMatrix4fv(wdgUTexMat, 1, false, texMat, 0);
-        float dxN = 4.5f / 720.0f;
-        float dyN = 2.5f / 240.0f;
+        float dxN = 3.2f / 720.0f;
+        float dyN = 1.8f / 240.0f;
         GLES20.glUniform4f(wdgUSteps,
                 texMat[0] * dxN, texMat[1] * dxN,
                 texMat[4] * dyN, texMat[5] * dyN);
