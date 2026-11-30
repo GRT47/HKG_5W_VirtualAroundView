@@ -1,8 +1,25 @@
-# HKG Virtual Around View (`vav-probe` v0.5.0)
+# HKG Virtual Around View (`vav-probe` v0.5.2)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
 순정 `RearCamera(0)` Direct Display 대신 `Camera(0) -> SurfaceTexture` 제로 카피 GPU 경로(`vav_live_gl`, 기본)로 좌측 라이브 후방 영상(`1140x720` 또는 `1280x720`)과 우측 자차 중심 탑뷰 BEV(`640x720`)를 분할 렌더링하며, `hscan_mux` 실시간 오도메트리(`WHL_SPD11`, `SAS11`, `VCU1`)로 누적한 바닥 모자이크 위에 순정 `cam_pdw_car` 탑다운 차량 스프라이트와 동적 Ackermann 조향 궤적을 합성합니다.
+
+---
+
+## v0.5.1 ~ v0.5.2 주요 변경사항 (P0 안정화 + P1 실차 계측)
+
+- **v0.5.1 (P0 안정화·안전성·USB I/O 경량화)**:
+  - `VavLiveGlBridge.stop()` 종료 순서를 재정렬(즉시 `View.INVISIBLE` -> `Camera.stopPreview()/release()` 선행 -> `onPause()`/`SurfaceTexture.release()`/`removeViewImmediate()`)하고 `awaitCameraClosed(1500)` 동기화 + 1회 재시도로 `cam.release()` 행 및 순정 복귀 레이스를 차단했습니다.
+  - `RearCamera.Parameters` 캐시(`cachedStockParams`)로 폴백 시 `getParameters()` 실패를 방지하고, 기본 `capture_mode`를 `vav_live_gl`로 통일했습니다.
+  - `BootLogger` 비동기 큐(용량 512, `UncaughtExceptionHandler` 크래시 flush)와 밀리초·시퀀스 세션 디렉터리명(`-SSS-NNN`)을 적용했습니다.
+  - `debug_logging`(기본 `false`, 세션 CSV/리포트/USB 동기화 토글) 및 `force_fallback_test`(기본 `false`, 1.0초 후 순정 폴백 강제 검증) 설정을 추가했습니다.
+  - `sync-probe.sh`: `renice 19` + `ionice idle`, `.camera_active` PID 감시 중 USB 복사 유예, `hmgapid usb` `/VAV_PROBE` 경로 정규화, 변경 감지 복사 적용 및 5초 heartbeat 복사를 제거했습니다.
+- **v0.5.2 (P1 실차 성능·지연 계측)**:
+  - `PerfMetrics` (핫 패스 제로 할당): 프레임 도착/렌더/드롭 카운트, `onDrawFrame` fuse vs non-fuse 시간 및 렌더 간격 p50/p95/p99를 계측합니다.
+  - `SurfaceTexture.getTimestamp()` 클럭 도메인 및 프레임 간격 버킷(`10-20ms` vs `20-40ms`)을 계측합니다.
+  - 상시 `sharedHscan` 기반 `VCU1 gear=7` -> `RearCamera.open` -> `Camera.open` -> 첫 프레임 -> `onDrawFrame` 진입 타임라인을 계측합니다(`vav_live_gl`·`telemetry_only` 모두 지원).
+  - YUY2 vs NV21 포맷 시도/재시도 통계, GC/힙/`logcat` 스냅샷(`gc_logcat.txt`), `dumpsys SurfaceFlinger` 직접 + `.sf_req` 루트 폴백 수집을 추가했습니다.
+  - HUD 실시간 계측(`A/R/D/F/N`) 및 `probe_boot.log` 1줄 요약(`P1_SUM`)을 출력합니다.
 
 ---
 
@@ -53,8 +70,10 @@
 | `preview_format` | `default` | 픽셀 포맷 (`default` 자동 + NV21 재시도, `nv21`, `yv12`, `yuy2`) |
 | `live_rear_wedge` | `true` | 후방 범퍼 직후 라이브 바닥 스트립 합성 |
 | `auto_fallback` | `true` | 3.0초 내 프레임 미수신 시 순정 Direct Display 자동 복귀 |
-| `show_hud_badge` | `true` | 라이브 FPS / 기어 / 속도 / 조향각 / 누적거리 GL HUD 배지 표시 |
+| `show_hud_badge` | `true` | 라이브 FPS / 기어 / 속도 / 조향각 / 누적거리 및 P1 계측(`A/R/D/F/N`) GL HUD 배지 표시 |
 | `enable_hscan` | `true` | `hscan_mux` 실시간 차속·조향각·기어 오도메트리 수신 |
+| `debug_logging` | `false` | 세션 디렉터리/CSV/리포트/`.done` 기록 및 USB 동기화 활성화 (P1 계측 수집 시 `true`) |
+| `force_fallback_test` | `false` | 1.0초 스트리밍 후 강제 순정 Direct Display 폴백 전환 검증용 테스트 토글 |
 
 ---
 
@@ -67,22 +86,22 @@ powershell -ExecutionPolicy Bypass -File scripts\package-usb.ps1
 ```
 
 빌드 산출물 (`out\dist\`):
-- `vav-probe-0.5.0-hmgapi-usb.zip` — HMG-API 앱의 **Check USB updates**로 설치
-- `vav-probe-0.5.0-nemesis.zip` — NEMESIS USB 자동 설치
-- `vav-probe-0.5.0-nemesis-package.zip` — 단일 NEMESIS 패키지 아카이브
+- `vav-probe-0.5.2-hmgapi-usb.zip` — HMG-API 앱의 **Check USB updates**로 설치
+- `vav-probe-0.5.2-nemesis.zip` — NEMESIS USB 자동 설치
+- `vav-probe-0.5.2-nemesis-package.zip` — 단일 NEMESIS 패키지 아카이브
 
 ---
 
 ## 설치 방법
 
 ### 방법 A: HMG-API USB 업데이트 (권장)
-1. [Releases](https://github.com/GRT47/HKG_headunit_VirtualAroundView/releases)에서 `vav-probe-0.5.0-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
-   - `USB:\HMGAPI\updates\vav-probe-0.5.0.zip`
+1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.2-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
+   - `USB:\HMGAPI\updates\vav-probe-0.5.2.zip`
    - `USB:\VAV_PROBE\.keep`
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 
 ### 방법 B: NEMESIS USB 자동 설치
-1. `vav-probe-0.5.0-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
+1. `vav-probe-0.5.2-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
 2. 차량 USB 포트에 연결해 NEMESIS 설치를 진행하고, 로그 동기화가 필요하면 USB 루트에 `VAV_PROBE` 폴더를 유지합니다.
 
 ---
