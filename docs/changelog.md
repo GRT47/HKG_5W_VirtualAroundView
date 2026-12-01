@@ -17,6 +17,17 @@
 - **차량 내 즉시 조절 가능한 튜닝 노브 4종 (`settings.json` + HUD `SR:` 배지)**:
   - `steer_ratio` (`auto` / `12.5~14.5`), `sas_zero_cal` (`true`/`false`), `wheel_diff_weight` (`0/25/45/70%`), `yaw_offset_deg` (`-3.0~+3.0°`, `VS_FUSE`/`VS_WEDGE` `uCamYawCS` 회전 및 `drawAckermannArcs()` 연동)을 추가했습니다.
 
+### 실차 검증 (`v0.5.9` -> `v0.5.10`, 동일 90° 주차면 + USB 녹화)
+
+| 항목 | `v0.5.9` | `v0.5.10` |
+|---|---|---|
+| 90° 선회 누적 회전각 | `-80.15°` (`~15°` 틀어짐) | **`-88.79°`** (통로·주차선 직각 정합) |
+| 측면 단차 · PGS 그림자 흉터 | `~16 cm` 단차 / 검은 줄 잔상 | **제거 (일직선 정렬)** |
+| 자동 조향비 학습 | — | **`sr=13.32 (n=183) -> 13.55 (n=262)`** |
+| 기어 `R` -> 첫 화면 (`rToRend`) | `652 ms` (녹화 OFF) | **`386 ms`** (녹화 ON, `openToRend=-673 ms`) |
+| 렌더 FPS / 드롭 (녹화 ON) | — | **`27.3 fps` / `drops=0` (`b10_20=0`)** |
+| USB `.mp4` 녹화 (`512x192@10fps`) | 실차 미검증 | **6/6회 저장 성공** (`52.54s / 434f / 5.43 MB`) |
+
 ---
 
 ## v0.5.9 — 어라운드뷰 화질·방향 보정
@@ -30,14 +41,14 @@
   - 빨강·파랑 가이드라인 및 테두리는 타이트 스텝으로 무조건 제거하고, 노랑만 넓은 스텝(`2.2x`)으로 블록 판별(`ySolid`)을 수행해 `~10 px` 노란 가이드라인은 지우되 **`~45 px` 노란 스토퍼·주황 바닥 마킹은 보존**합니다.
 - **USB 녹화 KitKat 인코더 수정 (`RecordingPolicy` + `VavVideoRecorder` + `VavGlEngine`)**:
   - Android 4.4.2 KitKat `OMX.google.h264.encoder`(`SoftAVCEncoder`)의 `AVC_LEVEL2` `396` 매크로블록(`MaxFS`) 제한에 맞춰 소프트웨어 프로파일 사다리(`512x192` -> `480x192` -> `352x144` -> `320x128`)를 적용하고 `640x256` 초과 실패를 방지했습니다.
-  - `prepare()` 단계의 `80 ms` 비동기 `OMX_EventError` 프로브, 첫 인코딩 프레임 수신 후 `MediaMuxer.addTrack()/start()` 지연 시작, EOS 역압 교착 해소, stage 태그 오류 기록 및 쿨다운 제한 코덱 logcat 진단, 종료된 인코더 자동 분리를 추가했습니다(실차 `.mp4` 저장 검증 대기).
+  - `prepare()` 단계의 `80 ms` 비동기 `OMX_EventError` 프로브, 첫 인코딩 프레임 수신 후 `MediaMuxer.addTrack()/start()` 지연 시작, EOS 역압 교착 해소, stage 태그 오류 기록 및 쿨다운 제한 코덱 logcat 진단, 종료된 인코더 자동 분리를 추가했습니다(`v0.5.10` 실차 `6/6`회 `.mp4` 저장 검증 완료).
 
 ---
 
 ## v0.5.7 ~ v0.5.8 — 토글형 USB 녹화 (실험적)
 
 - `record_video` 토글(기본 `false`), `RecordingPolicy`, `VavVideoRecorder`, `sync-probe.sh` `recordings/*.mp4` USB 이동을 추가했습니다.
-- **v0.5.8 상태**: `640x256` 설정에서 `OMX.google.h264.encoder` `encodeLoop()` `IllegalStateException`이 발생했으며 `v0.5.9`에서 수정되었습니다(실차 `.mp4` 검증 대기).
+- **v0.5.8 상태**: `640x256` 설정에서 `OMX.google.h264.encoder` `encodeLoop()` `IllegalStateException`이 발생했으며 `v0.5.9`에서 수정되어 `v0.5.10` 실차에서 검증 완료되었습니다.
 
 ---
 
