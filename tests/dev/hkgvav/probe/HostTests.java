@@ -597,11 +597,12 @@ public final class HostTests {
         check(Math.abs(cal.effectiveSteerRatio() - 12.6) <= 0.20,
                 "learned parking steer ratio converged near 12.6: " + cal.effectiveSteerRatio());
 
-        // 5) File persistence round-trip & corrupt clamp check
+        // 5) File persistence round-trip, deduplication, & real-car 4-wheel Ackermann learning check
         File tmpCal = new File(System.getProperty("java.io.tmpdir"), "vav_autocal_test_" + System.nanoTime() + ".txt");
         try {
             check(cal.saveToFile(tmpCal), "saveToFile succeeded");
             check(!cal.isDirty(), "dirty cleared after save");
+            check(!cal.saveToFile(tmpCal), "second saveToFile without new telemetry returns false");
             OnlineSteerCalibrator loaded = new OnlineSteerCalibrator();
             check(loaded.loadFromFile(tmpCal), "loadFromFile succeeded");
             check(!loaded.isDirty(), "dirty clean after load");
@@ -611,6 +612,65 @@ public final class HostTests {
                     "round-trip sample counts match");
         } finally {
             if (tmpCal.exists()) tmpCal.delete();
+        }
+
+        // Rapid whip sasSpd=40 (>25) must be rejected; steady deep-lock low-speed (v=1.10, sas=470) with 4-wheel Ackermann must learn accurately
+        OnlineSteerCalibrator c4w = new OnlineSteerCalibrator();
+        CanSignals.Snapshot s4 = new CanSignals.Snapshot();
+        s4.gear = 7;
+        s4.sasDeg = 470.0;
+        s4.sasSpd = 40;
+        s4.whlRl = 1.8;
+        s4.whlRr = 2.6;
+        c4w.onTelemetry(CanSignals.FN_WHL_SPD11, s4);
+        check(c4w.ratioSamples() == 0, "sasSpd=40 (>25) whip rejected");
+
+        double delta4Rad = Math.toRadians(470.0 / 13.3);
+        double rAck = VavCalibration.WHEELBASE_M / Math.tan(delta4Rad);
+        double v4 = 1.10;
+        s4.sasSpd = 0;
+        s4.whlRl = v4 * (rAck - 0.5 * VavCalibration.REAR_TRACK_M) / rAck;
+        s4.whlRr = v4 * (rAck + 0.5 * VavCalibration.REAR_TRACK_M) / rAck;
+        double rFront = Math.hypot(rAck, VavCalibration.WHEELBASE_M);
+        s4.whlFl = v4 * (rFront - 0.5 * VavCalibration.TRACK_M) / rAck;
+        s4.whlFr = v4 * (rFront + 0.5 * VavCalibration.TRACK_M) / rAck;
+        for (int i = 0; i < 40; i++) {
+            c4w.onTelemetry(CanSignals.FN_WHL_SPD11, s4);
+        }
+        check(c4w.ratioSamples() == 40, "deep-lock low-speed 4-wheel samples accepted: " + c4w.ratioSamples());
+        check(Math.abs(c4w.effectiveSteerRatio() - 13.3) <= 0.15,
+                "4-wheel Ackermann calibration accurate near 13.3: " + c4w.effectiveSteerRatio());
+
+        // Real-car v0.5.10 parking telemetry CSV replay check (if USB mounted on host, read-only)
+        File parkCsv = new File("J:\\VAV_PROBE\\session-20261201-232024-491-006\\telemetry.csv");
+        if (parkCsv.isFile()) {
+            OnlineSteerCalibrator pCal = new OnlineSteerCalibrator();
+            CanSignals.Snapshot ps = new CanSignals.Snapshot();
+            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(new FileInputStream(parkCsv), "UTF-8"));
+            try {
+                br.readLine(); // header
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String[] cols = line.split(",", -1);
+                    if (cols.length < 9) continue;
+                    if (cols[2].length() > 0 && !"-1".equals(cols[2])) ps.gear = Integer.parseInt(cols[2]);
+                    if (cols[3].length() > 0) ps.whlFl = Double.parseDouble(cols[3]);
+                    if (cols[4].length() > 0) ps.whlFr = Double.parseDouble(cols[4]);
+                    if (cols[5].length() > 0) ps.whlRl = Double.parseDouble(cols[5]);
+                    if (cols[6].length() > 0) ps.whlRr = Double.parseDouble(cols[6]);
+                    if (cols[7].length() > 0) ps.sasDeg = Double.parseDouble(cols[7]);
+                    if (cols[8].length() > 0 && !"-1".equals(cols[8])) ps.sasSpd = Integer.parseInt(cols[8]);
+                    if ("0x29".equals(cols[1])) {
+                        pCal.onTelemetry(CanSignals.FN_WHL_SPD11, ps);
+                    }
+                }
+            } finally {
+                br.close();
+            }
+            check(pCal.ratioSamples() >= 50, "real-car parking CSV samples >= 50: " + pCal.ratioSamples());
+            check(pCal.effectiveSteerRatio() >= 13.10 && pCal.effectiveSteerRatio() <= 13.60,
+                    "real-car parking CSV converged cleanly: " + pCal.effectiveSteerRatio());
+            System.out.println("HostTests: real-car parking CSV OnlineSteerCalibrator OK (" + pCal.summary() + ")");
         }
 
         // 6) Real-car HSCAN capture replay check (if present on host)

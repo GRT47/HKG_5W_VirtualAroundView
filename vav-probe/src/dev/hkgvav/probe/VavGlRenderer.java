@@ -206,6 +206,7 @@ public final class VavGlRenderer {
             + "precision mediump float;\n"
             + "uniform samplerExternalOES sCam;\n"
             + "uniform vec4 uSteps;\n"
+            + "uniform float uInpaint;\n"
             + "varying vec2 vCamUv;\n"
             + "varying float vAlpha;\n"
             + "bool isRB(vec3 c) {\n"
@@ -226,17 +227,36 @@ public final class VavGlRenderer {
             + "  vec3 s2 = texture2D(sCam, vCamUv + d1).rgb;\n"
             + "  vec3 s3 = texture2D(sCam, vCamUv - d2).rgb;\n"
             + "  vec3 s4 = texture2D(sCam, vCamUv + d2).rgb;\n"
-            + "  if (isRB(liveC.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)) discard;\n"
-            + "  bool yAny = isYL(liveC.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4);\n"
-            + "  if (yAny) {\n"
-            + "    vec2 w1 = d1 * 1.8;\n"
-            + "    vec2 w2 = d2 * 1.8;\n"
-            + "    bool ySolid = isYL(liveC.rgb)\n"
-            + "        && isYL(texture2D(sCam, vCamUv - w1).rgb)\n"
-            + "        && isYL(texture2D(sCam, vCamUv + w1).rgb)\n"
-            + "        && isYL(texture2D(sCam, vCamUv - w2).rgb)\n"
-            + "        && isYL(texture2D(sCam, vCamUv + w2).rgb);\n"
-            + "    if (!ySolid) discard;\n"
+            + "  bool isPgs = isRB(liveC.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4);\n"
+            + "  if (!isPgs) {\n"
+            + "    bool yAny = isYL(liveC.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4);\n"
+            + "    if (yAny) {\n"
+            + "      vec2 w1 = d1 * 1.8;\n"
+            + "      vec2 w2 = d2 * 1.8;\n"
+            + "      bool ySolid = isYL(liveC.rgb)\n"
+            + "          && isYL(texture2D(sCam, vCamUv - w1).rgb)\n"
+            + "          && isYL(texture2D(sCam, vCamUv + w1).rgb)\n"
+            + "          && isYL(texture2D(sCam, vCamUv - w2).rgb)\n"
+            + "          && isYL(texture2D(sCam, vCamUv + w2).rgb);\n"
+            + "      if (!ySolid) isPgs = true;\n"
+            + "    }\n"
+            + "  }\n"
+            + "  if (isPgs) {\n"
+            + "    if (uInpaint < 0.5) discard;\n"
+            + "    vec3 acc = vec3(0.0);\n"
+            + "    float cnt = 0.0;\n"
+            + "    vec2 o1 = uSteps.xy * 3.5;\n"
+            + "    vec2 o2 = uSteps.zw * 3.5;\n"
+            + "    vec3 n1 = texture2D(sCam, vCamUv - o1).rgb;\n"
+            + "    vec3 n2 = texture2D(sCam, vCamUv + o1).rgb;\n"
+            + "    vec3 n3 = texture2D(sCam, vCamUv - o2).rgb;\n"
+            + "    vec3 n4 = texture2D(sCam, vCamUv + o2).rgb;\n"
+            + "    if (!isRB(n1) && !isYL(n1)) { acc += n1; cnt += 1.0; }\n"
+            + "    if (!isRB(n2) && !isYL(n2)) { acc += n2; cnt += 1.0; }\n"
+            + "    if (!isRB(n3) && !isYL(n3)) { acc += n3; cnt += 1.0; }\n"
+            + "    if (!isRB(n4) && !isYL(n4)) { acc += n4; cnt += 1.0; }\n"
+            + "    if (cnt < 0.5) discard;\n"
+            + "    liveC.rgb = acc / cnt;\n"
             + "  }\n"
             + "  gl_FragColor = vec4(liveC.rgb, vAlpha);\n"
             + "}\n";
@@ -352,7 +372,7 @@ public final class VavGlRenderer {
     private int bgAPos, bgATex, bgUPoseBase, bgUWorldSize, bgUSWorld;
 
     private int progWedge;
-    private int wdgAPos, wdgACamUv, wdgAAlpha, wdgUTexMat, wdgUCamYawCS, wdgUSCam, wdgUSteps;
+    private int wdgAPos, wdgACamUv, wdgAAlpha, wdgUTexMat, wdgUCamYawCS, wdgUSCam, wdgUSteps, wdgUInpaint;
 
     private int progSprite;
     private int sprAPos, sprATex, sprUSTex;
@@ -1099,7 +1119,7 @@ public final class VavGlRenderer {
         // 2c) Optional live rear floor wedge over ~26k pixels behind bumper
         boolean liveWedge = session == null || session.config().liveRearWedge;
         if (liveWedge && mesh.wedge.indexCount > 0) {
-            drawRearWedge();
+            drawRearWedge(pose);
         }
 
         // 3) Dynamic Ackermann wheel-path arcs
@@ -1145,7 +1165,7 @@ public final class VavGlRenderer {
         GLES20.glDrawArrays(GLES20.GL_LINES, 0, mesh.gridVertexCount);
     }
 
-    private void drawRearWedge() {
+    private void drawRearWedge(OdometryTracker.Pose pose) {
         GLES20.glUseProgram(progWedge);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
@@ -1158,6 +1178,7 @@ public final class VavGlRenderer {
         GLES20.glUniform4f(wdgUSteps,
                 texMat[0] * dxN, texMat[1] * dxN,
                 texMat[4] * dyN, texMat[5] * dyN);
+        GLES20.glUniform1f(wdgUInpaint, (pose != null && pose.cumDistM < 0.30) ? 1.0f : 0.0f);
 
         int stride = VavMesh.WEDGE_FLOATS_PER_VERT * 4;
         wedgeVertBuf.position(0);
@@ -1312,7 +1333,7 @@ public final class VavGlRenderer {
         if (now - lastHudUploadMs < 250L && lastHudUploadMs > 0L) {
             return;
         }
-        String text = session != null ? session.hudLine() : "VAV 0.5.10";
+        String text = session != null ? session.hudLine() : "VAV 0.5.11";
         if (text.equals(lastHudText) && lastHudUploadMs > 0L) {
             return;
         }
@@ -1398,6 +1419,7 @@ public final class VavGlRenderer {
         wdgUCamYawCS = GLES20.glGetUniformLocation(progWedge, "uCamYawCS");
         wdgUSCam = GLES20.glGetUniformLocation(progWedge, "sCam");
         wdgUSteps = GLES20.glGetUniformLocation(progWedge, "uSteps");
+        wdgUInpaint = GLES20.glGetUniformLocation(progWedge, "uInpaint");
 
         progSprite = buildProgram("SPRITE", VS_SPRITE, FS_SPRITE);
         sprAPos = GLES20.glGetAttribLocation(progSprite, "aPos");
@@ -1525,7 +1547,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.10";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.11";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

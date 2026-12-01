@@ -29,6 +29,7 @@
 | `live_rear_wedge` | `true` | 후방 범퍼 직후 라이브 바닥 스트립 합성 |
 | `enable_hscan` | `true` | `hscan_mux` 실시간 차속·조향각·기어 오도메트리 수신 |
 | `auto_fallback` | `true` | 3.0초 내 프레임 미수신 시 순정 Direct Display 자동 복귀 |
+| `cold_boot_prewarm` | `true` | 부팅 직후 1회 카메라 HAL·파라미터 캐시 사전 워밍(및 리플렉션 폴백)으로 첫 후진 진입 지연 단축 |
 
 ---
 

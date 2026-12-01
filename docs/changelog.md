@@ -4,6 +4,19 @@
 
 # 버전별 변경 이력
 
+## v0.5.11 — 콜드부팅 첫 후진 가속 · 4륜 조향비 학습 보정 · 정차 초기 웨지 보간
+
+- **콜드부팅 직후 첫 후진 진입 가속 (`RearCameraHooks` + `VavLiveGlBridge` + `settings.json`)**:
+  - 부팅 완료 `1.2초` 뒤 기어가 `R`이 아닐 때 `VavLiveGlBridge.runWithCameraHwGuard()`로 카메라 HAL 직렬화 가드를 걸어 `RearCamera.open()` → `getParameters()` 캐시 → `release()`를 백그라운드로 딱 1회 선행 워밍하고, `P`/`R` 등으로 HAL 오픈이 건너뛰어질 경우에도 `sun.misc.Unsafe` + `RearCamera.Parameters` 리플렉션 껍데기를 자동 구성해 첫 후진에서도 `gear_r_preopen` 및 `open.before_bypass`가 즉시 동작하도록 개선했습니다 (`cold_boot_prewarm`, 기본 `true`).
+  - `HscanTelemetry` `onGearChanged`에서 부팅 시 이미 기어가 `R`인 경우(`prevGear < 0 && newGear == 7`)에도 `scheduleGearRPreOpen()`이 동작하도록 `prevGear >= 0` 제한을 제거했습니다.
+- **4륜 Ackermann 자동 조향비 학습 보정 및 중복 저장 제거 (`OnlineSteerCalibrator`)**:
+  - 저속 풀락 구간(`|sasCorr| >= 240°`, `sasSpd <= 20`) 최저 차속 기준을 `1.05 kph`로 낮추고, `|sasCorr| >= 180°` 이상에서 전/후륜 속도비(`acos(v_rear / v_front)`)를 후륜 휠속도 차와 50:50 융합(게이트 `0.75..1.30`)하고 `sasSpd` 상한을 `25`로 강화해 `+2%` 상향 편향을 제거했습니다.
+  - `saveToFile()` 내부에서 `modSeq == savedSeq`를 재확인해 `stopPreview()`·`release()` 연속 호출 시 `auto_cal.txt` 중복 저장·로그를 제거했습니다.
+- **정차 초기 라이브 웨지 PGS 보간 (`VavGlRenderer`)**:
+  - `FS_WEDGE`에 `uInpaint` 유니폼을 추가해 출발 직전(`cumDistM < 0.30 m`) FBO가 비어 있을 때만 PGS 가이드라인 픽셀을 주변 비-PGS 4방향 평균으로 보간해 초기 검은 사선 공백을 채웁니다.
+
+---
+
 ## v0.5.10 — 선회 정합 보정 · 현장 튜닝 노브 · 자동 조향비·영점 학습
 
 - **선회 회전각 · 후륜 휠속도 차 상보 융합 (`VavCalibration` + `OdometryTracker`)**:

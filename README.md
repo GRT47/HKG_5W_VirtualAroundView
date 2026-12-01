@@ -1,4 +1,4 @@
-# HKG Virtual Around View (`vav-probe` v0.5.10)
+# HKG Virtual Around View (`vav-probe` v0.5.11)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
@@ -11,9 +11,9 @@
 | 페이지 | 내용 |
 |---|---|
 | [설치 · 빌드 · PC 도구](docs/install.md) | HMG-API / NEMESIS USB 설치, PowerShell 빌드, 오프라인 분석 도구 |
-| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 전체 21개 옵션 및 권장값 |
+| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 전체 22개 옵션 및 권장값 |
 | [시뮬레이션 및 실차 검증](docs/simulation.md) | `v0.5.9` vs `v0.5.10` 실차 비교, `v0.5.8 -> v0.5.9` 시뮬레이션, BEV 모자이크·캘리브레이션 결과 |
-| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.10` 상세 변경사항 및 실차 성능 지표 |
+| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.11` 상세 변경사항 및 실차 성능 지표 |
 
 ---
 
@@ -25,12 +25,12 @@
 
 ---
 
-## 최신 버전 하이라이트 (`v0.5.10`)
+## 최신 버전 하이라이트 (`v0.5.11`)
 
-- **선회 정합 · 계단 단차 · 가이드라인 이음새 보정**: 조향비를 니로 EV(DE) 제원 **`13.3:1`**로 교정하고 후륜 좌/우 휠속도 차 상보 융합(게이트 적용)을 추가했으며, `uDepthBias` 최신성 깊이 모듈레이션 + 넓은 가이드라인 그림자 억제(`uSteps`) + 라이브 웨지 페더링(`alpha=0.68`)을 적용했습니다.
-- **상시 백그라운드 자동 조향비 · 영점 학습 (`OnlineSteerCalibrator`)**: 직진 주행(`D` 6~90 km/h) 중 `SAS11` 영점 오프셋을, 저속 주차 선회(`1.8~14 km/h`, `|SAS| >= 90°`) 중 실효 조향비를 자동 학습해 `auto_cal.txt`에 영구 저장·복원합니다.
-- **차량 내 즉시 조절 가능한 튜닝 노브 4종 (`settings.json`)**: `steer_ratio`(`auto` 또는 수동 `12.5~14.5`), `sas_zero_cal`, `wheel_diff_weight`(`0~70%`), `yaw_offset_deg`(`-3.0°~+3.0°`)를 추가하고 HUD 배지에 `SR:` 상태를 표시합니다.
-- **실차 검증 완료 (`2026-12-01` 동일 90° 주차면 + USB `.mp4` 녹화)**:
+- **콜드부팅 직후 첫 후진 진입 가속 (`cold_boot_prewarm`)**: 부팅 완료 1.2초 후 카메라 HAL·`RearCamera` 파라미터 캐시를 백그라운드로 1회 사전 워밍하고 리플렉션 껍데기 폴백 및 부팅 직후 `R`단(`prevGear < 0`) `gear_r_preopen`까지 연동해, 첫 후진 세션의 `3.1초` 지연을 후속 세션(`~0.4초`) 수준으로 단축하도록 개선했습니다(실차 콜드부팅 검증 예정).
+- **4륜 Ackermann 자동 조향비 학습 보정 · 중복 저장 제거 (`OnlineSteerCalibrator`)**: 전륜·후륜 속도비(`cos(delta) = v_rear / v_front`) 융합과 저속 풀락 게이트(`>= 1.05 kph`), 급조타 필터(`sasSpd <= 25`)를 추가해 조향비 자동 학습의 상향 편향을 교정하고 `auto_cal.txt` 중복 저장을 제거했습니다.
+- **정차 초기 라이브 웨지 PGS 보간 (`FS_WEDGE` `uInpaint`)**: 출발 직전(`cumDist < 0.30 m`) FBO가 비어 있을 때 라이브 웨지의 순정 가이드라인 자리에 주변 픽셀을 보간해 초기 검은 사선 공백을 없앱니다.
+- **`v0.5.10` 동일 주차면 실차 검증 기반 (`2026-12-01` + USB `.mp4` 녹화)**:
   - **회전각 정합**: 총 회전각 **`-80.15°` -> `-88.79°`** (`SR=13.35 auto`, 측면 `~16 cm` 단차 · PGS 그림자 흉터 제거)
   - **내장 USB 녹화 (`record_video`)**: KitKat SW H.264 `512x192@10fps` **6/6회 전량 저장 성공** (`52.54초 / 434프레임 / 5.43 MB`, 폐기 `0`)
   - **진입·렌더 성능 (녹화 ON 상태)**: 기어 R -> 첫 화면 **`386 ms`**, **`27.3 fps`**, **`drops 0`**
@@ -41,7 +41,7 @@
 
 ## 빠른 시작 (HMG-API USB 설치)
 
-1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.10-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.10.zip`, `USB:\VAV_PROBE\.keep`).
+1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.11-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.11.zip`, `USB:\VAV_PROBE\.keep`).
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 3. NEMESIS 설치 및 소스 빌드 방법은 [상세 설치·빌드 가이드](docs/install.md)를 참고하세요.
 

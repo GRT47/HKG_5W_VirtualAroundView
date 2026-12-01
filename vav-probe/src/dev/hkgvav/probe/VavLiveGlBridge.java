@@ -83,6 +83,42 @@ public final class VavLiveGlBridge {
         }
     }
 
+    /**
+     * Serializes a one-shot camera HAL operation (e.g. cold-boot prewarm) with open/close locks
+     * without holding CAMERA_HW_LOCK monitor during blocking JNI calls.
+     */
+    public static boolean runWithCameraHwGuard(Runnable op, long postReleaseSettleMs) {
+        if (op == null) return false;
+        synchronized (CAMERA_HW_LOCK) {
+            long deadline = SystemClock.uptimeMillis() + 1500L;
+            while (cameraClosing) {
+                long rem = deadline - SystemClock.uptimeMillis();
+                if (rem <= 0L) return false;
+                try {
+                    CAMERA_HW_LOCK.wait(rem);
+                } catch (InterruptedException ignored) {
+                    return false;
+                }
+            }
+            cameraClosing = true;
+        }
+        try {
+            op.run();
+            return true;
+        } finally {
+            if (postReleaseSettleMs > 0L) {
+                try {
+                    Thread.sleep(postReleaseSettleMs);
+                } catch (InterruptedException ignored) {
+                }
+            }
+            synchronized (CAMERA_HW_LOCK) {
+                cameraClosing = false;
+                CAMERA_HW_LOCK.notifyAll();
+            }
+        }
+    }
+
     public int attachedOverlayType() {
         return attachedOverlayType;
     }

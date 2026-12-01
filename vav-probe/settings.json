@@ -133,6 +133,12 @@
       "title": "Auto-restore stock rear view if 0 frames arrive within 3.0s"
     },
     {
+      "key": "cold_boot_prewarm",
+      "type": "toggle",
+      "default": true,
+      "title": "Pre-warm camera HAL & cache at boot for fast first reverse"
+    },
+    {
       "key": "show_hud_badge",
       "type": "toggle",
       "default": true,

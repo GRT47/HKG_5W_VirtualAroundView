@@ -42,7 +42,7 @@ public final class OnlineSteerCalibrator {
             return;
         }
         double vKph = 0.5 * (snap.whlRl + snap.whlRr);
-        if (vKph < 1.8) {
+        if (vKph < 1.05) {
             return;
         }
 
@@ -69,18 +69,32 @@ public final class OnlineSteerCalibrator {
             }
         }
 
-        // 2) Low-speed parking STEER_RATIO learning (excludes highway understeer speeds)
+        // 2) Low-speed parking STEER_RATIO learning (excludes highway understeer & rapid whip lag)
         if ((snap.gear == 5 || snap.gear == 7)
-                && vKph >= 1.8 && vKph <= 14.0
-                && snap.sasSpd >= 0 && snap.sasSpd <= 120) {
+                && snap.sasSpd >= 0 && snap.sasSpd <= 25) {
             double sasCorr = snap.sasDeg - effectiveSasOffsetDeg();
-            if (Math.abs(sasCorr) >= 90.0
+            double minRatioVKph = (Math.abs(sasCorr) >= 240.0 && snap.sasSpd <= 20) ? 1.05 : 1.8;
+            if (vKph >= minRatioVKph && vKph <= 14.0
+                    && Math.abs(sasCorr) >= 90.0
                     && Math.abs(deltaWhlDeg) >= 5.0
                     && (deltaWhlDeg * sasCorr) > 0.0) {
                 double latAcc = Math.abs((vKph / 3.6) * ((snap.whlRr - snap.whlRl) / 3.6)
                         / VavCalibration.REAR_TRACK_M);
                 if (latAcc <= 1.2) {
-                    double rObs = sasCorr / deltaWhlDeg;
+                    double deltaEff = deltaWhlDeg;
+                    if (!Double.isNaN(snap.whlFl) && !Double.isNaN(snap.whlFr)
+                            && Math.abs(sasCorr) >= 180.0) {
+                        double vFront = 0.5 * (snap.whlFl + snap.whlFr);
+                        if (vFront > vKph * 1.02) {
+                            double deltaCos = Math.toDegrees(Math.acos(clamp(vKph / vFront, 0.5, 1.0)));
+                            if (deltaCos >= 0.75 * Math.abs(deltaWhlDeg)
+                                    && deltaCos <= 1.30 * Math.abs(deltaWhlDeg)) {
+                                double blendAbs = 0.5 * (Math.abs(deltaWhlDeg) + deltaCos);
+                                deltaEff = (deltaWhlDeg >= 0.0) ? blendAbs : -blendAbs;
+                            }
+                        }
+                    }
+                    double rObs = sasCorr / deltaEff;
                     if (rObs >= MIN_OBS_RATIO && rObs <= MAX_OBS_RATIO) {
                         if (ratioSamples < 100000) {
                             ratioSamples++;
@@ -194,6 +208,9 @@ public final class OnlineSteerCalibrator {
             int oSamp;
             int seqSnap;
             synchronized (this) {
+                if (this.modSeq == this.savedSeq) {
+                    return false;
+                }
                 sr = this.learnedSteerRatio;
                 rSamp = this.ratioSamples;
                 off = this.learnedSasOffsetDeg;
