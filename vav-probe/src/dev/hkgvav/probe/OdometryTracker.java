@@ -47,6 +47,10 @@ public final class OdometryTracker {
     private int latestGear = -1;
     private double latestSasDeg;
 
+    private double steerRatio = VavCalibration.STEER_RATIO;
+    private double sasOffsetDeg = 0.0;
+    private double wheelDiffMaxWeight = 0.45;
+
     private double x;
     private double y;
     private double psi;
@@ -56,6 +60,30 @@ public final class OdometryTracker {
         for (int i = 0; i < RING_CAP; i++) {
             ring[i] = new Pose();
         }
+    }
+
+    public synchronized void configure(double steerRatio, double sasOffsetDeg, double wheelDiffMaxWeight) {
+        if (!Double.isNaN(steerRatio)) {
+            this.steerRatio = Math.max(10.5, Math.min(17.5, steerRatio));
+        }
+        if (!Double.isNaN(sasOffsetDeg)) {
+            this.sasOffsetDeg = Math.max(-8.0, Math.min(8.0, sasOffsetDeg));
+        }
+        if (!Double.isNaN(wheelDiffMaxWeight)) {
+            this.wheelDiffMaxWeight = Math.max(0.0, Math.min(0.85, wheelDiffMaxWeight));
+        }
+    }
+
+    public synchronized double steerRatio() {
+        return steerRatio;
+    }
+
+    public synchronized double sasOffsetDeg() {
+        return sasOffsetDeg;
+    }
+
+    public synchronized double wheelDiffMaxWeight() {
+        return wheelDiffMaxWeight;
     }
 
     public synchronized void reset() {
@@ -153,8 +181,20 @@ public final class OdometryTracker {
             double dtSec = (tMs - prevWhlMs) / 1000.0;
             if (dtSec > 0.0 && dtSec < 0.5) {
                 double vMps = stepSign * vKph / 3.6;
-                double delta = Math.toRadians(latestSasDeg / VavCalibration.STEER_RATIO);
-                double omega = (vMps / VavCalibration.WHEELBASE_M) * Math.tan(delta);
+                double effSas = latestSasDeg - sasOffsetDeg;
+                double delta = Math.toRadians(effSas / steerRatio);
+                double omegaSas = (vMps / VavCalibration.WHEELBASE_M) * Math.tan(delta);
+                double omega = omegaSas;
+                if (wheelDiffMaxWeight > 0.0 && vKph >= 1.2 && Math.abs(omegaSas) >= 0.04) {
+                    double omegaWhl = stepSign * ((snap.whlRr - snap.whlRl) / 3.6) / VavCalibration.REAR_TRACK_M;
+                    if (omegaWhl * omegaSas > 0.0
+                            && Math.abs(omegaWhl) >= 0.65 * Math.abs(omegaSas)
+                            && Math.abs(omegaWhl) <= 1.45 * Math.abs(omegaSas)) {
+                        double spdRamp = Math.min(1.0, (vKph - 1.2) / 1.3);
+                        double wWhl = wheelDiffMaxWeight * spdRamp;
+                        omega = (1.0 - wWhl) * omegaSas + wWhl * omegaWhl;
+                    }
+                }
                 double psiMid = psi + 0.5 * omega * dtSec;
                 x += vMps * Math.cos(psiMid) * dtSec;
                 y += vMps * Math.sin(psiMid) * dtSec;

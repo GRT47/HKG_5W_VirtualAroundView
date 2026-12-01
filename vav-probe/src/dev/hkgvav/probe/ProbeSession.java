@@ -32,6 +32,13 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         public String layoutMode = "split_1140_640";
         public String overlayLayer = "rear_camera";
         public int cameraLatencyMs = 60;
+        public String steerRatioMode = "auto";
+        public double effectiveSteerRatio = VavCalibration.STEER_RATIO;
+        public boolean steerAutoLearned = false;
+        public boolean sasZeroCal = true;
+        public double effectiveSasOffsetDeg = 0.0;
+        public int wheelDiffWeightPct = 45;
+        public double yawOffsetDeg = 0.0;
         public String previewFormat = "default";
         public boolean liveRearWedge = true;
         public boolean showHudBadge = true;
@@ -124,6 +131,10 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         this.width = w > 0 ? w : 720;
         this.height = h > 0 ? h : 480;
         this.format = format;
+        this.odometry.configure(
+                cfg.effectiveSteerRatio,
+                cfg.effectiveSasOffsetDeg,
+                cfg.wheelDiffWeightPct / 100.0);
         this.t0Ms = SystemClock.uptimeMillis();
         this.intervalMs = Math.max(20L, 1000L / Math.max(1, cfg.targetFps));
         this.maxDurationMs = Math.max(10, cfg.maxDurationSec) * 1000L;
@@ -174,8 +185,11 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         this.active = true;
 
         addEvent(String.format(Locale.US,
-                "session_start mode=%s layout=%s layer=%s lat=%dms dbg=%s rec=%s fps=%d maxDur=%ds maxSize=%dMB cam=%dx%d fmt=%d",
-                cfg.captureMode, cfg.layoutMode, cfg.overlayLayer, cfg.cameraLatencyMs, cfg.debugLogging, cfg.recordVideo, cfg.targetFps, cfg.maxDurationSec, cfg.maxSessionMb, this.width, this.height, this.format));
+                "session_start mode=%s layout=%s layer=%s lat=%dms sr=%.2f(%s) sasOff=%+.2f wDiff=%d%% yawOff=%+.1f dbg=%s rec=%s fps=%d maxDur=%ds maxSize=%dMB cam=%dx%d fmt=%d",
+                cfg.captureMode, cfg.layoutMode, cfg.overlayLayer, cfg.cameraLatencyMs,
+                cfg.effectiveSteerRatio, cfg.steerRatioMode, cfg.effectiveSasOffsetDeg,
+                cfg.wheelDiffWeightPct, cfg.yawOffsetDeg,
+                cfg.debugLogging, cfg.recordVideo, cfg.targetFps, cfg.maxDurationSec, cfg.maxSessionMb, this.width, this.height, this.format));
 
         if (!this.liveMode) {
             this.writerThread = new Thread(new Runnable() {
@@ -414,14 +428,18 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         String sasStr = Double.isNaN(s.sasDeg) ? "---" : String.format(Locale.US, "%+.0f", s.sasDeg);
         if (liveMode && !fallbackTriggered) {
             String recPrefix = recordingActive ? "REC | " : "";
+            String srSuffix = "auto".equalsIgnoreCase(cfg.steerRatioMode)
+                    ? (cfg.steerAutoLearned ? "a" : "*")
+                    : "";
             return String.format(Locale.US,
-                    "%sVAV 0.5.9 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f",
+                    "%sVAV 0.5.10 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f | SR:%.1f%s",
                     recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
-                    perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph);
+                    perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph,
+                    cfg.effectiveSteerRatio, srSuffix);
         }
         String modeTag = shortModeTag();
         return String.format(Locale.US,
-                "VAV 0.5.9 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
+                "VAV 0.5.10 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
                 modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
@@ -754,7 +772,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.9 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.10 Report ===\n");
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');
         sb.append(String.format(Locale.US, "duration_ms=%d stop_reason=%s\n", durMs, stopReason));
         sb.append(String.format(Locale.US,

@@ -31,6 +31,10 @@ import hmgapi.hook.ModContext;
 public final class RearCameraHooks {
     public static final String DEFAULT_CAPTURE_MODE = "vav_live_gl";
     private static final String CAMERA_ACTIVE_FLAG = ProbeSession.ROOT_DIR + "/.camera_active";
+    private static final File AUTO_CAL_FILE = new File(ProbeSession.ROOT_DIR, "auto_cal.txt");
+    private static final OnlineSteerCalibrator AUTO_CAL = new OnlineSteerCalibrator();
+    private static final CanSignals BG_CAL_SIGNALS = new CanSignals();
+    private static volatile long lastAutoCalSaveMs = 0L;
     private static final long GEAR_R_OVERLAY_DEBOUNCE_MS = 150L;
     private static final long PREOPEN_HSCAN_GUARD_MS = 3500L;
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -103,10 +107,34 @@ public final class RearCameraHooks {
         BootLogger.installCrashFlushHandler();
         syncFileLogging(mod);
         setCameraActiveFlag(false);
-        logBoot("RearCameraHooks.install v0.5.9 in " + app.packageName + " (" + app.processName + ")");
+        logBoot("RearCameraHooks.install v0.5.10 in " + app.packageName + " (" + app.processName + ")");
 
         if (sharedHscan == null) {
+            FLAG_EXECUTOR.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (AUTO_CAL.loadFromFile(AUTO_CAL_FILE)) {
+                        logBoot("loaded " + AUTO_CAL.summary());
+                    }
+                }
+            });
+            BG_CAL_SIGNALS.setSink(new CanSignals.TelemetrySink() {
+                @Override
+                public void onRelevantRecord(int fn, CanSignals.Snapshot snap, long tMs) {
+                    AUTO_CAL.onTelemetry(fn, snap);
+                    if (AUTO_CAL.isDirty() && activeSession == null && (tMs - lastAutoCalSaveMs) >= 60_000L) {
+                        lastAutoCalSaveMs = tMs;
+                        FLAG_EXECUTOR.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                AUTO_CAL.saveToFile(AUTO_CAL_FILE);
+                            }
+                        });
+                    }
+                }
+            });
             HscanTelemetry hs = new HscanTelemetry();
+            hs.setBackgroundListener(BG_CAL_SIGNALS);
             hs.setGearTransitionListener(new HscanTelemetry.GearTransitionListener() {
                 @Override
                 public void onGearChanged(int prevGear, int newGear, long uptimeMs) {
@@ -1064,6 +1092,17 @@ public final class RearCameraHooks {
         if (!keepPendingIdOpen) {
             setCameraActiveFlag(false);
         }
+        if (AUTO_CAL.isDirty()) {
+            lastAutoCalSaveMs = SystemClock.uptimeMillis();
+            FLAG_EXECUTOR.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (AUTO_CAL.saveToFile(AUTO_CAL_FILE)) {
+                        logBoot("saved " + AUTO_CAL.summary());
+                    }
+                }
+            });
+        }
     }
 
     private static void stopCaptureBridges() {
@@ -1091,6 +1130,22 @@ public final class RearCameraHooks {
         cfg.layoutMode = mod.settingString("layout_mode", "split_1140_640");
         cfg.overlayLayer = mod.settingString("overlay_layer", "rear_camera");
         cfg.cameraLatencyMs = parseIntSafe(mod.settingString("camera_latency_ms", "60"), 60);
+        cfg.steerRatioMode = mod.settingString("steer_ratio", "auto").trim();
+        if ("auto".equalsIgnoreCase(cfg.steerRatioMode)) {
+            cfg.steerRatioMode = "auto";
+            cfg.effectiveSteerRatio = AUTO_CAL.effectiveSteerRatio();
+            cfg.steerAutoLearned = AUTO_CAL.hasLearnedRatio();
+        } else {
+            double manualSr = parseDoubleSafe(cfg.steerRatioMode, VavCalibration.STEER_RATIO);
+            cfg.effectiveSteerRatio = Math.max(10.5, Math.min(17.5, manualSr));
+            cfg.steerAutoLearned = false;
+        }
+        cfg.sasZeroCal = mod.settingBoolean("sas_zero_cal", true);
+        cfg.effectiveSasOffsetDeg = cfg.sasZeroCal ? AUTO_CAL.effectiveSasOffsetDeg() : 0.0;
+        int wPct = parseIntSafe(mod.settingString("wheel_diff_weight", "45"), 45);
+        cfg.wheelDiffWeightPct = Math.max(0, Math.min(85, wPct));
+        double yOff = parseDoubleSafe(mod.settingString("yaw_offset_deg", "0.0"), 0.0);
+        cfg.yawOffsetDeg = Math.max(-5.0, Math.min(5.0, yOff));
         cfg.previewFormat = mod.settingString("preview_format", "default");
         cfg.liveRearWedge = mod.settingBoolean("live_rear_wedge", true);
         cfg.showHudBadge = mod.settingBoolean("show_hud_badge", true);
@@ -1137,6 +1192,15 @@ public final class RearCameraHooks {
     private static int parseIntSafe(String s, int def) {
         try {
             return Integer.parseInt(s.trim());
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    private static double parseDoubleSafe(String s, double def) {
+        try {
+            double v = Double.parseDouble(s.trim());
+            return Double.isNaN(v) || Double.isInfinite(v) ? def : v;
         } catch (Throwable ignored) {
             return def;
         }

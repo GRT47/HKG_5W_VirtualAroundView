@@ -25,12 +25,13 @@ public final class VavCalibration {
 
     // Kia Niro EV (DE_PE) dimensions in meters (origin = rear axle center on ground Z=0)
     public static final double WHEELBASE_M = 2.700;
-    public static final double STEER_RATIO = 14.5;
+    public static final double STEER_RATIO = 13.3;
     public static final double REAR_OVERHANG_M = 0.855;
     public static final double FRONT_OVERHANG_M = 0.820;
     public static final double LENGTH_M = 4.375;
     public static final double WIDTH_MIRRORS_M = 1.940;
     public static final double TRACK_M = 1.565;
+    public static final double REAR_TRACK_M = 1.580;
 
     private VavCalibration() {
     }

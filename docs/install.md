@@ -8,14 +8,14 @@
 
 ### 방법 A: HMG-API USB 업데이트 (권장)
 
-1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.9-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
-   - `USB:\HMGAPI\updates\vav-probe-0.5.9.zip`
+1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.10-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
+   - `USB:\HMGAPI\updates\vav-probe-0.5.10.zip`
    - `USB:\VAV_PROBE\.keep`
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 
 ### 방법 B: NEMESIS USB 자동 설치
 
-1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.9-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
+1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.10-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
 2. 차량 USB 포트에 연결해 NEMESIS 설치를 진행하고, 로그 동기화가 필요하면 USB 루트에 `VAV_PROBE` 폴더를 유지합니다.
 
 ---
@@ -32,9 +32,9 @@ powershell -ExecutionPolicy Bypass -File scripts\package-usb.ps1
 
 | 파일명 | 용도 |
 |---|---|
-| `vav-probe-0.5.9-hmgapi-usb.zip` | HMG-API 앱의 **Check USB updates**로 설치 |
-| `vav-probe-0.5.9-nemesis.zip` | NEMESIS USB 자동 설치 |
-| `vav-probe-0.5.9-nemesis-package.zip` | 단일 NEMESIS 패키지 아카이브 |
+| `vav-probe-0.5.10-hmgapi-usb.zip` | HMG-API 앱의 **Check USB updates**로 설치 |
+| `vav-probe-0.5.10-nemesis.zip` | NEMESIS USB 자동 설치 |
+| `vav-probe-0.5.10-nemesis-package.zip` | 단일 NEMESIS 패키지 아카이브 |
 
 ---
 

@@ -210,7 +210,7 @@ public final class VavMesh {
         double[] uv = new double[2];
         for (int i = 0; i < rows; i++) {
             double t = (double) i / WEDGE_NX;
-            double dBeh = 0.16 + (0.85 - 0.16) * Math.pow(t, 1.4);
+            double dBeh = 0.18 + (0.90 - 0.18) * Math.pow(t, 1.4);
             double xv = VavCalibration.CAM_X - dBeh;
             float ndcY = 2.0f * (float) ((xv - VAV_X_MIN) / (VAV_X_MAX - VAV_X_MIN)) - 1.0f;
 
@@ -234,12 +234,12 @@ public final class VavMesh {
                     double bumperMargin = bumperV - vPx;
 
                     boolean inBounds = (uPx >= 28.0 && uPx <= 1252.0 && vPx >= 310.0 && bumperMargin > 0.0);
-                    double nearFade = smoothstep(0.16, 0.28, dBeh);
-                    double farFade = 1.0 - smoothstep(0.55, 0.85, dBeh);
-                    double sideFade = 1.0 - smoothstep(0.85, 1.20, Math.abs(yv));
+                    double nearFade = smoothstep(0.18, 0.40, dBeh);
+                    double farFade = 1.0 - smoothstep(0.48, 0.90, dBeh);
+                    double sideFade = 1.0 - smoothstep(0.65, 1.18, Math.abs(yv));
                     double bmpFade = clamp(bumperMargin / 14.0, 0.0, 1.0);
                     double alpha = inBounds
-                            ? 0.82 * nearFade * farFade * sideFade * bmpFade
+                            ? 0.68 * nearFade * farFade * sideFade * bmpFade
                             : 0.0;
 
                     verts[base + 2] = (float) uN;

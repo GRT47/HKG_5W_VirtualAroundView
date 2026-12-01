@@ -60,6 +60,55 @@
       ]
     },
     {
+      "key": "steer_ratio",
+      "type": "choice",
+      "default": "auto",
+      "title": "Steering ratio calibration (Auto-learn or manual)",
+      "options": [
+        { "value": "auto", "title": "Auto-learn (Base 13.3, Recommended)" },
+        { "value": "12.5", "title": "12.5 (Sharper turn)" },
+        { "value": "13.0", "title": "13.0" },
+        { "value": "13.3", "title": "13.3 (Niro EV DE spec)" },
+        { "value": "13.8", "title": "13.8" },
+        { "value": "14.5", "title": "14.5 (Legacy)" }
+      ]
+    },
+    {
+      "key": "sas_zero_cal",
+      "type": "toggle",
+      "default": true,
+      "title": "Auto-learn steering wheel zero offset during straight driving"
+    },
+    {
+      "key": "wheel_diff_weight",
+      "type": "choice",
+      "default": "45",
+      "title": "Rear wheel differential yaw fusion weight",
+      "options": [
+        { "value": "0", "title": "0% (Steering angle only)" },
+        { "value": "25", "title": "25%" },
+        { "value": "45", "title": "45% (Recommended)" },
+        { "value": "70", "title": "70%" }
+      ]
+    },
+    {
+      "key": "yaw_offset_deg",
+      "type": "choice",
+      "default": "0.0",
+      "title": "Rear camera yaw mounting trim (degrees)",
+      "options": [
+        { "value": "-3.0", "title": "-3.0 deg" },
+        { "value": "-2.0", "title": "-2.0 deg" },
+        { "value": "-1.0", "title": "-1.0 deg" },
+        { "value": "-0.5", "title": "-0.5 deg" },
+        { "value": "0.0", "title": "0.0 deg (Default)" },
+        { "value": "+0.5", "title": "+0.5 deg" },
+        { "value": "+1.0", "title": "+1.0 deg" },
+        { "value": "+2.0", "title": "+2.0 deg" },
+        { "value": "+3.0", "title": "+3.0 deg" }
+      ]
+    },
+    {
       "key": "preview_format",
       "type": "choice",
       "default": "default",

@@ -187,6 +187,8 @@ public final class HostTests {
         testVavMeshAndToroidalGeometry();
         testOdometrySyntheticAndTroughReversal();
         testOdometryHighTroughAndPlateauReversal();
+        testSteerRatioAndWheelDiffFusion();
+        testOnlineSteerCalibratorAndTuning();
         testRun3HscanOdometryReplay();
         testBootLoggerAndSessionIds();
         testPerfMetricsInstrumentation();
@@ -249,7 +251,7 @@ public final class HostTests {
             float alpha = wedge.vertices[b + 4];
             check(uN >= 0.0f && uN <= 1.0f, "wedge uN in [0,1]");
             check(vN >= 0.0f && vN <= 1.0f, "wedge vN in [0,1]");
-            check(alpha >= 0.0f && alpha <= 0.821f, "wedge alpha in [0,0.82]");
+            check(alpha >= 0.0f && alpha <= 0.681f, "wedge alpha in [0,0.68]");
         }
 
         // Verify all emitted triangles have interior content and low midpoint projection error
@@ -447,6 +449,255 @@ public final class HostTests {
         o3.latest(p);
         check(p.x < xEnd3, "1800ms safety timeout breaks monotonic wrong-sign lock: before=" + xEnd3 + " after=" + p.x);
         System.out.println("HostTests: high-trough + plateau + timeout odometry checks OK");
+    }
+
+    private static void testSteerRatioAndWheelDiffFusion() {
+        checkClose(VavCalibration.STEER_RATIO, 13.3, 1e-6, "Niro EV DE steer ratio == 13.3");
+        checkClose(VavCalibration.REAR_TRACK_M, 1.580, 1e-6, "Niro EV DE rear track == 1.580");
+
+        OdometryTracker.Pose p = new OdometryTracker.Pose();
+        double dtSec = 0.1;
+        double vKph = 3.6;
+        double vMps = -vKph / 3.6; // -1.0 m/s in reverse
+        double sasDeg = -400.0;
+        double omegaSas = (vMps / VavCalibration.WHEELBASE_M)
+                * Math.tan(Math.toRadians(sasDeg / VavCalibration.STEER_RATIO));
+
+        // 1) Pure Ackermann baseline with identical left/right rear wheel speeds (gate off)
+        OdometryTracker oEqual = new OdometryTracker();
+        CanSignals.Snapshot sEq = new CanSignals.Snapshot();
+        sEq.gear = 7;
+        sEq.sasDeg = sasDeg;
+        sEq.whlRl = vKph;
+        sEq.whlRr = vKph;
+        for (int i = 0; i <= 10; i++) {
+            oEqual.onTelemetry(CanSignals.FN_WHL_SPD11, sEq, 1000L + i * 100L);
+        }
+        oEqual.latest(p);
+        checkClose(p.psi, omegaSas * 1.0, 1e-4, "equal rear wheels stay pure Ackermann");
+
+        // 2) Sharp turn with realistic ~12.5:1 rear-wheel differential activates gated complementary fusion
+        double omegaTrue = (vMps / VavCalibration.WHEELBASE_M)
+                * Math.tan(Math.toRadians(sasDeg / 12.5));
+        double dV_kph = -omegaTrue * VavCalibration.REAR_TRACK_M * 3.6; // (whlRr - whlRl) in reverse
+        OdometryTracker oFused = new OdometryTracker();
+        CanSignals.Snapshot sFused = new CanSignals.Snapshot();
+        sFused.gear = 7;
+        sFused.sasDeg = sasDeg;
+        sFused.whlRl = vKph - 0.5 * dV_kph;
+        sFused.whlRr = vKph + 0.5 * dV_kph;
+        for (int i = 0; i <= 10; i++) {
+            oFused.onTelemetry(CanSignals.FN_WHL_SPD11, sFused, 1000L + i * 100L);
+        }
+        oFused.latest(p);
+        double psiSasOnly = omegaSas * 1.0;
+        double psiWhlOnly = omegaTrue * 1.0;
+        check(p.psi > psiSasOnly + 0.005 && p.psi < psiWhlOnly,
+                "wheel-diff fusion blends between pure SAS and true wheel yaw: psi=" + p.psi
+                        + " sas=" + psiSasOnly + " whl=" + psiWhlOnly);
+
+        // 3) Outlier/wheel-slip differential rejected by sanity gate -> falls back to pure Ackermann
+        OdometryTracker oSlip = new OdometryTracker();
+        CanSignals.Snapshot sSlip = new CanSignals.Snapshot();
+        sSlip.gear = 7;
+        sSlip.sasDeg = sasDeg;
+        sSlip.whlRl = 1.0;
+        sSlip.whlRr = 6.0; // wrong sign/huge slip outlier vs omegaSas > 0
+        double omegaSlipSas = (( -3.5 / 3.6) / VavCalibration.WHEELBASE_M)
+                * Math.tan(Math.toRadians(sasDeg / VavCalibration.STEER_RATIO));
+        for (int i = 0; i <= 10; i++) {
+            oSlip.onTelemetry(CanSignals.FN_WHL_SPD11, sSlip, 1000L + i * 100L);
+        }
+        oSlip.latest(p);
+        checkClose(p.psi, omegaSlipSas * 1.0, 1e-4, "slip/outlier wheel differential rejected by sanity gate");
+
+        // 4) Low-speed creep (< 1.2 kph) keeps wheel-diff gate off -> pure Ackermann
+        OdometryTracker oCreep = new OdometryTracker();
+        CanSignals.Snapshot sCreep = new CanSignals.Snapshot();
+        sCreep.gear = 7;
+        sCreep.sasDeg = sasDeg;
+        sCreep.whlRl = 0.90;
+        sCreep.whlRr = 0.70;
+        double omegaCreepSas = ((-0.80 / 3.6) / VavCalibration.WHEELBASE_M)
+                * Math.tan(Math.toRadians(sasDeg / VavCalibration.STEER_RATIO));
+        for (int i = 0; i <= 10; i++) {
+            oCreep.onTelemetry(CanSignals.FN_WHL_SPD11, sCreep, 1000L + i * 100L);
+        }
+        oCreep.latest(p);
+        checkClose(p.psi, omegaCreepSas * 1.0, 1e-4, "low-speed creep (<1.2 kph) uses pure Ackermann");
+        System.out.println("HostTests: steer ratio 13.3 + gated wheel-diff fusion OK");
+    }
+
+    private static void testOnlineSteerCalibratorAndTuning() throws Exception {
+        OnlineSteerCalibrator cal = new OnlineSteerCalibrator();
+        checkClose(cal.effectiveSteerRatio(), VavCalibration.STEER_RATIO, 1e-6, "initial cal ratio == 13.3");
+        checkClose(cal.effectiveSasOffsetDeg(), 0.0, 1e-6, "initial sas offset == 0.0");
+        check(!cal.hasLearnedRatio(), "initially hasLearnedRatio == false");
+
+        CanSignals.Snapshot s = new CanSignals.Snapshot();
+        // 1) Straight-driving SAS zero-offset learning (true offset = -1.5 deg)
+        s.gear = 5;
+        s.sasSpd = 0;
+        s.sasDeg = -1.5;
+        s.whlRl = 20.0;
+        s.whlRr = 20.0;
+        for (int i = 0; i < 80; i++) {
+            cal.onTelemetry(CanSignals.FN_WHL_SPD11, s);
+        }
+        check(cal.offsetSamples() == 80, "80 straight samples recorded: " + cal.offsetSamples());
+        check(Math.abs(cal.effectiveSasOffsetDeg() - (-1.5)) <= 0.25,
+                "SAS zero offset converged near -1.5: " + cal.effectiveSasOffsetDeg());
+
+        // 2) Highway turning samples MUST be ignored by parking steer ratio learner
+        s.gear = 5;
+        s.sasSpd = 20;
+        double hwDeltaRad = Math.toRadians(200.0 / 15.0);
+        double hwDiffKph = Math.tan(hwDeltaRad) * 65.0 * (VavCalibration.REAR_TRACK_M / VavCalibration.WHEELBASE_M);
+        s.sasDeg = 200.0 - 1.5;
+        s.whlRl = 65.0 - 0.5 * hwDiffKph;
+        s.whlRr = 65.0 + 0.5 * hwDiffKph;
+        for (int i = 0; i < 20; i++) {
+            cal.onTelemetry(CanSignals.FN_WHL_SPD11, s);
+        }
+        check(cal.ratioSamples() == 0, "highway turning ignored for parking steer ratio");
+
+        // 3) Slip / rapid-whip / opposite-sign outliers MUST be rejected
+        s.gear = 7;
+        s.whlRl = 4.0;
+        s.whlRr = 6.0; // delta > 0
+        s.sasDeg = -300.0; // opposite sign
+        s.sasSpd = 20;
+        cal.onTelemetry(CanSignals.FN_WHL_SPD11, s);
+        s.sasDeg = 300.0;
+        s.sasSpd = 300; // rapid wheel spin
+        cal.onTelemetry(CanSignals.FN_WHL_SPD11, s);
+        s.sasSpd = 10;
+        s.sasDeg = 120.0; // rObs too small
+        s.whlRl = 2.5;
+        s.whlRr = 4.0;
+        cal.onTelemetry(CanSignals.FN_WHL_SPD11, s);
+        check(cal.ratioSamples() == 0, "outliers rejected cleanly");
+
+        // 4) Low-speed D and R parking turns with true ratio 12.6
+        for (int i = 0; i < 40; i++) {
+            int g = (i % 2 == 0) ? 5 : 7;
+            double trueSas = (i % 3 == 0) ? 350.0 : -320.0;
+            double vKph = 4.0;
+            double deltaRad = Math.toRadians(trueSas / 12.6);
+            double dv = Math.tan(deltaRad) * vKph * (VavCalibration.REAR_TRACK_M / VavCalibration.WHEELBASE_M);
+            s.gear = g;
+            s.sasSpd = 12;
+            s.sasDeg = trueSas + (-1.5);
+            s.whlRl = vKph - 0.5 * dv;
+            s.whlRr = vKph + 0.5 * dv;
+            cal.onTelemetry(CanSignals.FN_WHL_SPD11, s);
+        }
+        check(cal.hasLearnedRatio() && cal.ratioSamples() == 40,
+                "40 valid parking turns learned: " + cal.ratioSamples());
+        check(Math.abs(cal.effectiveSteerRatio() - 12.6) <= 0.20,
+                "learned parking steer ratio converged near 12.6: " + cal.effectiveSteerRatio());
+
+        // 5) File persistence round-trip & corrupt clamp check
+        File tmpCal = new File(System.getProperty("java.io.tmpdir"), "vav_autocal_test_" + System.nanoTime() + ".txt");
+        try {
+            check(cal.saveToFile(tmpCal), "saveToFile succeeded");
+            check(!cal.isDirty(), "dirty cleared after save");
+            OnlineSteerCalibrator loaded = new OnlineSteerCalibrator();
+            check(loaded.loadFromFile(tmpCal), "loadFromFile succeeded");
+            check(!loaded.isDirty(), "dirty clean after load");
+            checkClose(loaded.effectiveSteerRatio(), cal.effectiveSteerRatio(), 1e-3, "round-trip steerRatio matches");
+            checkClose(loaded.effectiveSasOffsetDeg(), cal.effectiveSasOffsetDeg(), 1e-3, "round-trip sasOffset matches");
+            check(loaded.ratioSamples() == cal.ratioSamples() && loaded.offsetSamples() == cal.offsetSamples(),
+                    "round-trip sample counts match");
+        } finally {
+            if (tmpCal.exists()) tmpCal.delete();
+        }
+
+        // 6) Real-car HSCAN capture replay check (if present on host)
+        File hscan = new File("G:\\github\\HKG_headunit_vess\\log\\HKG_VESS\\rec-20261109-082413.hscan");
+        if (hscan.isFile()) {
+            final OnlineSteerCalibrator realCal = new OnlineSteerCalibrator();
+            CanSignals realSig = new CanSignals();
+            realSig.setSink(new CanSignals.TelemetrySink() {
+                @Override
+                public void onRelevantRecord(int fn, CanSignals.Snapshot snap, long tMs) {
+                    realCal.onTelemetry(fn, snap);
+                }
+            });
+            HscanFramer realFramer = new HscanFramer(realSig);
+            DataInputStream dis = new DataInputStream(new FileInputStream(hscan));
+            byte[] hdr = new byte[12];
+            byte[] chunk = new byte[4096];
+            try {
+                while (true) {
+                    try {
+                        dis.readFully(hdr);
+                    } catch (EOFException eof) {
+                        break;
+                    }
+                    long dt = 0;
+                    for (int i = 0; i < 8; i++) dt |= (hdr[i] & 0xFFL) << (8 * i);
+                    int len = (hdr[8] & 0xFF)
+                            | ((hdr[9] & 0xFF) << 8)
+                            | ((hdr[10] & 0xFF) << 16)
+                            | ((hdr[11] & 0xFF) << 24);
+                    if (chunk.length < len) chunk = new byte[len];
+                    dis.readFully(chunk, 0, len);
+                    realFramer.feed(chunk, 0, len, dt);
+                }
+            } finally {
+                dis.close();
+            }
+            check(realCal.ratioSamples() == 0, "highway HSCAN excluded from parking steer ratio");
+            check(realCal.offsetSamples() > 50, "real HSCAN learned straight SAS offset samples: " + realCal.offsetSamples());
+            check(Math.abs(realCal.effectiveSasOffsetDeg()) < 2.5,
+                    "real HSCAN SAS zero offset plausible: " + realCal.effectiveSasOffsetDeg());
+            System.out.println("HostTests: real-car HSCAN OnlineSteerCalibrator OK (" + realCal.summary() + ")");
+        }
+
+        // 7) OdometryTracker.configure(): wheelDiff=0 vs 0.70 & sasOffset removal
+        OdometryTracker.Pose p0 = new OdometryTracker.Pose();
+        OdometryTracker.Pose p70 = new OdometryTracker.Pose();
+        double baseV = 4.0;
+        double sDeg = -360.0;
+        double omTrue = ((-baseV / 3.6) / VavCalibration.WHEELBASE_M) * Math.tan(Math.toRadians(sDeg / 12.2));
+        double dvTrue = -omTrue * VavCalibration.REAR_TRACK_M * 3.6;
+
+        OdometryTracker o0 = new OdometryTracker();
+        o0.configure(13.3, 0.0, 0.0);
+        OdometryTracker o70 = new OdometryTracker();
+        o70.configure(13.3, 0.0, 0.70);
+        CanSignals.Snapshot st = new CanSignals.Snapshot();
+        st.gear = 7;
+        st.sasDeg = sDeg;
+        st.whlRl = baseV - 0.5 * dvTrue;
+        st.whlRr = baseV + 0.5 * dvTrue;
+        for (int i = 0; i <= 10; i++) {
+            o0.onTelemetry(CanSignals.FN_WHL_SPD11, st, 1000L + i * 100L);
+            o70.onTelemetry(CanSignals.FN_WHL_SPD11, st, 1000L + i * 100L);
+        }
+        o0.latest(p0);
+        o70.latest(p70);
+        double expectedPure0 = ((-baseV / 3.6) / VavCalibration.WHEELBASE_M)
+                * Math.tan(Math.toRadians(sDeg / 13.3)) * 1.0;
+        checkClose(p0.psi, expectedPure0, 1e-4, "wheelDiffWeight=0 disables wheel diff blend");
+        check(p70.psi > p0.psi + 0.01 && p70.psi < omTrue,
+                "wheelDiffWeight=0.70 pulls yaw strongly toward wheel diff");
+
+        // Straight-line zero-offset removal test
+        OdometryTracker oZero = new OdometryTracker();
+        oZero.configure(13.3, -1.5, 0.45);
+        CanSignals.Snapshot sz = new CanSignals.Snapshot();
+        sz.gear = 7;
+        sz.sasDeg = -1.5;
+        sz.whlRl = 3.6;
+        sz.whlRr = 3.6;
+        for (int i = 0; i <= 10; i++) {
+            oZero.onTelemetry(CanSignals.FN_WHL_SPD11, sz, 1000L + i * 100L);
+        }
+        oZero.latest(p0);
+        checkClose(p0.psi, 0.0, 1e-6, "sasOffsetDeg=-1.5 cancels -1.5 deg straight SAS drift");
+        System.out.println("HostTests: OnlineSteerCalibrator + tuning knobs OK");
     }
 
     private static void testRun3HscanOdometryReplay() throws Exception {

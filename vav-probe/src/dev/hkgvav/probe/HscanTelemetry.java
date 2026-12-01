@@ -25,6 +25,7 @@ public final class HscanTelemetry implements Runnable {
     private final HscanFramer framer;
     private final Object lock = new Object();
     private volatile HscanFramer.RecordListener activeListener;
+    private volatile HscanFramer.RecordListener backgroundListener;
     private volatile GearTransitionListener gearListener;
     private volatile RawTap rawTap;
     private volatile boolean stop;
@@ -56,6 +57,10 @@ public final class HscanTelemetry implements Runnable {
                         }
                     }
                 }
+                HscanFramer.RecordListener bg = backgroundListener;
+                if (bg != null) {
+                    bg.onRecord(fn, buf, off, len, tMs);
+                }
                 HscanFramer.RecordListener l = activeListener;
                 if (l != null) {
                     l.onRecord(fn, buf, off, len, tMs);
@@ -66,6 +71,10 @@ public final class HscanTelemetry implements Runnable {
 
     public void setRecordListener(HscanFramer.RecordListener listener) {
         this.activeListener = listener;
+    }
+
+    public void setBackgroundListener(HscanFramer.RecordListener listener) {
+        this.backgroundListener = listener;
     }
 
     public void setGearTransitionListener(GearTransitionListener listener) {

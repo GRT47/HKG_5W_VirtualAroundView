@@ -4,6 +4,21 @@
 
 # 버전별 변경 이력
 
+## v0.5.10 — 선회 정합 보정 · 현장 튜닝 노브 · 자동 조향비·영점 학습
+
+- **선회 회전각 · 후륜 휠속도 차 상보 융합 (`VavCalibration` + `OdometryTracker`)**:
+  - `STEER_RATIO`를 `14.5` -> 니로 EV(DE 2019~2022) 공식 제원 **`13.3`**으로 교정하고 `REAR_TRACK_M = 1.580`을 추가했습니다.
+  - `vKph >= 1.2`, `|omegaSas| >= 0.04`, 동일 부호, 비율 `0.65~1.45` 게이트를 만족하는 선회 구간에서 후륜 좌/우 휠속도 차(`(whlRr - whlRl) / REAR_TRACK_M`)를 상보 융합(기본 최대 `45%`)해 선회 과소 회전과 조향비 차이를 줄였습니다.
+- **최신성 깊이 모듈레이션 · 가이드라인 그림자 억제 · 라이브 웨지 완화 (`VavGlRenderer` + `VavMesh`)**:
+  - `VS_FUSE`에 `uDepthBias`(`0.50 - 0.035 * relDist`, `0.05` 미만 시 depth 버퍼만 재초기화)를 도입해 근거리 화질 우선은 유지하면서 영구 깊이 잠금으로 인한 주차선 계단 단차를 방지합니다.
+  - `uSteps`를 `4.2/720`, `2.3/240` (`ySolid` `1.8x`)로 넓혀 차량 양옆(`y ≈ ±0.95 m`) PGS 가이드라인 그림자 이음새를 억제하고, `WedgeMesh` 페더링(`dBeh 0.18~0.90 m`, `alpha=0.68`)과 키프레임 임계값(`0.05 m / 0.9°`)을 다듬었습니다.
+- **상시 백그라운드 자동 조향비 · 영점 학습 (`OnlineSteerCalibrator` + `HscanTelemetry` + `RearCameraHooks`)**:
+  - 상시 연결된 `sharedHscan` 백그라운드 리스너가 `D`단 직진 주행(`6~90 km/h`, `|SAS| <= 12°`)에서 `SAS11` 영점 오프셋을, 저속 주차 선회(`1.8~14.0 km/h`, `|SAS| >= 90°`)에서 실효 조향비(`11.0~16.0`)를 자동 학습해 `/data/hmgapi/public/vav_probe/auto_cal.txt`에 영구 저장·복원합니다.
+- **차량 내 즉시 조절 가능한 튜닝 노브 4종 (`settings.json` + HUD `SR:` 배지)**:
+  - `steer_ratio` (`auto` / `12.5~14.5`), `sas_zero_cal` (`true`/`false`), `wheel_diff_weight` (`0/25/45/70%`), `yaw_offset_deg` (`-3.0~+3.0°`, `VS_FUSE`/`VS_WEDGE` `uCamYawCS` 회전 및 `drawAckermannArcs()` 연동)을 추가했습니다.
+
+---
+
 ## v0.5.9 — 어라운드뷰 화질·방향 보정
 
 - **주행 중 `D <-> R` 변속 반대 방향 스크롤 고착 해소 (`OdometryTracker`)**:
