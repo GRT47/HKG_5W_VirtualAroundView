@@ -45,6 +45,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         public boolean recordVideo = false;
         public boolean autoFallback = true;
         public boolean coldBootPrewarm = true;
+        public boolean showReadyNotice = true;
         public boolean debugLogging = false;
         public boolean forceFallbackTest = false;
         public int targetFps = 10;
@@ -433,14 +434,14 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                     ? (cfg.steerAutoLearned ? "a" : "*")
                     : "";
             return String.format(Locale.US,
-                    "%sVAV 0.5.11 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f | SR:%.1f%s",
+                    "%sVAV 0.5.12 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f | SR:%.1f%s",
                     recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
                     perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph,
                     cfg.effectiveSteerRatio, srSuffix);
         }
         String modeTag = shortModeTag();
         return String.format(Locale.US,
-                "VAV 0.5.11 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
+                "VAV 0.5.12 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
                 modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
@@ -773,7 +774,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.11 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.12 Report ===\n");
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');
         sb.append(String.format(Locale.US, "duration_ms=%d stop_reason=%s\n", durMs, stopReason));
         sb.append(String.format(Locale.US,

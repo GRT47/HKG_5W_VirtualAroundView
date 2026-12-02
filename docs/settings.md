@@ -2,7 +2,9 @@
 
 ---
 
-# 모듈 설정 가이드 (`vav-probe/settings.json`)
+# 모듈 설정 가이드 (`vav-probe/settings.json` · 차량 대시보드)
+
+> **차량 내 바로 제어 (`v0.5.12+`)**: 헤드유닛 전체 앱 메뉴 또는 핸들 **★ 사용자 버튼**의 **`어라운드뷰 설정`** 앱에서 아래 23개 전체 옵션을 원터치 토글 · `[-]`/`[+]` 스텝퍼로 조절할 수 있으며, 변경 즉시 `HmgApi.saveSettings()`로 저장되어 재부팅 없이 다음 후진부터 반영됩니다.
 
 ## 1. 기본 동작 및 화면 구성
 
@@ -29,7 +31,8 @@
 | `live_rear_wedge` | `true` | 후방 범퍼 직후 라이브 바닥 스트립 합성 |
 | `enable_hscan` | `true` | `hscan_mux` 실시간 차속·조향각·기어 오도메트리 수신 |
 | `auto_fallback` | `true` | 3.0초 내 프레임 미수신 시 순정 Direct Display 자동 복귀 |
-| `cold_boot_prewarm` | `true` | 부팅 직후 1회 카메라 HAL·파라미터 캐시 사전 워밍(및 리플렉션 폴백)으로 첫 후진 진입 지연 단축 |
+| `cold_boot_prewarm` | `true` | `IPgsService` 핸드오버 확인·`disableCMControl()` 이후에만 `Camera(0)` + `RearCamera` 1회 HAL 예열 수행 (콜드부팅 중 순정 `earlycamera` 보호) |
+| `show_ready_notice` | `true` | 부팅 후 핸드오버·HAL 예열 완료 시 화면 상단에 `어라운드뷰 준비 완료` 배너를 `3.0초`간 표시 후 자동 닫힘 (후진 시 즉시 숨김) |
 
 ---
 

@@ -72,6 +72,7 @@ public final class VavGlEngine {
     private int pendingViewW = 1780;
     private int pendingViewH = 720;
     private boolean windowSurfaceDirty;
+    private boolean windowSurfaceReady;
     private boolean viewportDirty;
 
     private boolean windowDestroyRequested;
@@ -139,6 +140,7 @@ public final class VavGlEngine {
             wantEarlySt = true;
             pendingHolder = null;
             windowSurfaceDirty = false;
+            windowSurfaceReady = false;
             viewportDirty = false;
             endSessionRequested = false;
             endSessionLatch = null;
@@ -248,6 +250,7 @@ public final class VavGlEngine {
                 wantEarlySt = false;
                 pendingHolder = null;
                 windowSurfaceDirty = false;
+                windowSurfaceReady = false;
                 viewportDirty = false;
                 recordVideoWanted = false;
                 if (pendingRecorder != null) {
@@ -269,6 +272,40 @@ public final class VavGlEngine {
         try {
             latch.await(500L, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
+        }
+    }
+
+    /**
+     * Blocks camera startup until the overlay Window SurfaceView EGLSurface is attached and current,
+     * avoiding Mali-400 Pbuffer BufferQueue stalls on KitKat when frames arrive pre-window.
+     */
+    public boolean awaitWindowSurfaceReady(int gen, long timeoutMs) {
+        long deadline = SystemClock.uptimeMillis() + Math.max(0L, timeoutMs);
+        synchronized (stateLock) {
+            while (!windowSurfaceReady && sessionActive && gen == sessionGen) {
+                long rem = deadline - SystemClock.uptimeMillis();
+                if (rem <= 0L) {
+                    return windowSurfaceReady && sessionActive && gen == sessionGen;
+                }
+                try {
+                    stateLock.wait(rem);
+                } catch (InterruptedException ignored) {
+                    return windowSurfaceReady && sessionActive && gen == sessionGen;
+                }
+            }
+            return windowSurfaceReady && sessionActive && gen == sessionGen;
+        }
+    }
+
+    /**
+     * Wakes any thread blocked in awaitWindowSurfaceReady() immediately when a session stops.
+     */
+    public void cancelSessionWait(int gen) {
+        synchronized (stateLock) {
+            if (gen == sessionGen) {
+                sessionActive = false;
+                stateLock.notifyAll();
+            }
         }
     }
 
@@ -633,6 +670,12 @@ public final class VavGlEngine {
                 renderer.drawBackdropOnlyOnGlThread();
             }
             swapBuffersOnGlThread();
+            synchronized (stateLock) {
+                if (sessionActive && activeGen == sessionGen) {
+                    windowSurfaceReady = true;
+                    stateLock.notifyAll();
+                }
+            }
         } catch (Throwable t) {
             RearCameraHooks.logBoot("VavGlEngine winAttach err: " + t);
             renderer.notifyGlError("vav_gl_win_attach_err: " + t);
@@ -714,6 +757,8 @@ public final class VavGlEngine {
             } else if (pbufferSurface != EGL14.EGL_NO_SURFACE && renderer.surfaceTexture() != null) {
                 if (makeCurrentOnGlThread(pbufferSurface)) {
                     renderer.drainPreWindowFrameOnGlThread();
+                    GLES20.glFlush();
+                    EGL14.eglSwapBuffers(eglDisplay, pbufferSurface);
                 }
             }
         } catch (Throwable t) {
@@ -878,6 +923,10 @@ public final class VavGlEngine {
     }
 
     private void detachWindowSurfaceOnGlThread() {
+        synchronized (stateLock) {
+            windowSurfaceReady = false;
+            stateLock.notifyAll();
+        }
         if (windowSurface != EGL14.EGL_NO_SURFACE && eglDisplay != EGL14.EGL_NO_DISPLAY) {
             if (currentSurface == windowSurface) {
                 unbindCurrentOnGlThread();

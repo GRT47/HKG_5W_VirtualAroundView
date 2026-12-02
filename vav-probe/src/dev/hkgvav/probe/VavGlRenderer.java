@@ -646,19 +646,24 @@ public final class VavGlRenderer {
         if (st == null || pacer.pendingCount() <= 0) {
             return;
         }
-        pacer.takePending();
-        pacer.recordDrainOnly();
-        long stTsNs;
-        try {
-            st.updateTexImage();
-            st.getTransformMatrix(texMat);
-            stTsNs = st.getTimestamp();
-        } catch (Throwable ignored) {
-            return;
+        boolean drainedAny = false;
+        for (int i = 0; i < 4 && pacer.pendingCount() > 0; i++) {
+            pacer.takePending();
+            pacer.recordDrainOnly();
+            try {
+                st.updateTexImage();
+                st.getTransformMatrix(texMat);
+                latchedStTsNs = st.getTimestamp();
+                hasEverReceivedFrame = true;
+                hasLatchedFrame = true;
+                drainedAny = true;
+            } catch (Throwable ignored) {
+                break;
+            }
         }
-        hasEverReceivedFrame = true;
-        latchedStTsNs = stTsNs;
-        hasLatchedFrame = true;
+        if (drainedAny) {
+            GLES20.glFlush();
+        }
     }
 
     public void resetPacerForVisibleStart() {
@@ -1333,7 +1338,7 @@ public final class VavGlRenderer {
         if (now - lastHudUploadMs < 250L && lastHudUploadMs > 0L) {
             return;
         }
-        String text = session != null ? session.hudLine() : "VAV 0.5.11";
+        String text = session != null ? session.hudLine() : "VAV 0.5.12";
         if (text.equals(lastHudText) && lastHudUploadMs > 0L) {
             return;
         }
@@ -1547,7 +1552,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.11";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.12";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

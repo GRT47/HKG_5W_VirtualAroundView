@@ -4,6 +4,38 @@
 
 # 버전별 변경 이력
 
+## v0.5.12 — `earlycamera` 핸드오버 보호 게이트 · Mali `BufferQueue` 데드락 해소 · 차량 설정 대시보드 앱
+
+- **콜드부팅 `IPgsService` 핸드오버 보호 및 핸드오버 직후 `Camera(0)` 1회 예열 (`SystemInspector` + `RearCameraHooks` + `sync-probe.sh`)**:
+  - 실차 테스트(`I:\VAV_PROBE`)에서 `BOOT_COMPLETED` 이전 `am startservice CameraService` 조기 기동이 `CM_UnloadBinary`(`~62.6s`)를 앞당기지 못하고, Cortex-M4 `earlycamera` 활성 중 `RearCamera`/`Camera(0)` 프리워밍과 `gear_r_preopen`이 `DDI_I2C_Write() CM4 is running. Ignore sensor I2C` 충돌 및 순정 화면 덮어쓰기를 유발하는 것을 확인해 `sync-probe.sh` 조기 기동을 제거했습니다.
+  - `SystemInspector.queryHandoverCompleted()`(`IPgsService.isHandoverCompleted()` / `getHandoverStatus()`)로 핸드오버 완료 전까지 `coldBoot prewarm`(2초 간격 재확인)과 `gear_r_preopen`을 대기시켜 콜드부팅 직후 순정 `earlycamera`를 100% 보호합니다.
+  - `RearCamera.disableCMControl()`(`CM_UnloadBinary`) 완료 시점 `afterHookedMethod`에서 `150 ms` 후 비후진 상태일 때 `RearCamera.open()` 파라미터 캐시 업그레이드 + `Camera.open(0)` → `getParameters()` → `release()` 1회 워밍(`postHandover`)을 수행해 첫 Android 후진 `cam0OpenOk` 지연을 해소합니다.
+- **Mali-400 Pbuffer `BufferQueue` 데드락 해소 및 정체 워치독 (`VavGlEngine` + `VavGlRenderer` + `VavLiveGlBridge`)**:
+  - 실차 로그 21개 세션에서 `vav_gl_first_frame`이 `vav_overlay_added`보다 먼저 도착하면 KitKat Mali-400 Pbuffer 경로에서 `BufferQueue`가 가득 차 `1`프레임 정지(`render_frames=1`, `VIDIOC_DQBUF`/버퍼 미회수)가 발생함을 규명했습니다.
+  - `open.before_bypass`도 즉시 오버레이 `SurfaceView`를 생성(`attachOverlayNow=true`)하고, `Camera(0).startPreview()` 직전에 `VavGlEngine.awaitWindowSurfaceReady(myGen, 1200ms)`로 윈도우 EGL 서피스 준비를 선행 보장(`stop()` 시 `cancelSessionWait()` 즉시 해제)하며, `20`프레임 미만 정체(`>= 1.2s`) 감지 시 YUY2 재시도 후 순정 복귀를 자동 수행합니다.
+- **주차 전용 자동 조향비 학습 정교화 (`OnlineSteerCalibrator`)**:
+  - 시내 `D`단 코너링(`8~14 km/h`, `|SAS| < 180°`)이 조향비를 `13.99`까지 끌어올리던 드리프트를 차단하기 위해 비율 학습 조건을 `<= 6.5 km/h`, `|sasCorr| >= 180.0°`(전체 샘플 4륜 Ackermann 융합 활성)로 좁혔습니다.
+- **부팅 준비 완료 알림 배너 (`ReadyBanner` + `show_ready_notice`, 기본 `true`)**:
+  - 부팅 후 `earlycamera` 핸드오버 및 HAL 예열이 완료되면 비후진 시점에 화면 상단 중앙(`2045` 오버레이)에 `어라운드뷰 준비 완료` 배너를 `3.0초`간 표시하고 자동 제거합니다(`R`단 진입 시 즉시 숨김).
+- **차량 내 설정 대시보드 앱 번들 (`VavDashboard.apk` · `mod.json` `provides.launcher` / `star_key`)**:
+  - KitKat API 19 순정 테마 기반 `1920x720` 가로 터치 대시보드 앱(`어라운드뷰 설정`)과 Gen5W 스타일 `99x99` 런처 아이콘 4종을 패키징했습니다.
+  - 전체 `23`개 설정을 **핵심 · 보정 / 화면 · 녹화 / 진단 · 고급** 3개 탭으로 정리해 원터치 토글 · `[-]`/`[+]` 스텝퍼 · 세그먼트 버튼 · 기본값 복원 · `auto_cal.txt` 상태 표시를 제공하며 `HmgApi.saveSettings()`로 재부팅 없이 즉시 적용됩니다.
+
+### `v0.5.12` 실차 검증 요약 (`15`세션 · `10`개 녹화)
+
+- **안정성 · 녹화**: `open.before_bypass` 경로 Mali 데드락 `4/4` 해소(`drops=0`, `17.5~27.2 fps`), USB `.mp4`(`512x192@10fps`) `10/10` 저장 성공(주차 중 `26.0~27.2 fps`, `rToRend 480~560 ms`, `#09` `0frames_350ms` 재시도 `1.38s` 자동 복구), `readyBanner` 및 `VavDashboard.apk` 실시간 저장 정상 동작 확인.
+- **조향비 · 요 트림 · 후륜 휠속도 튜닝**: `4`륜 `vf/vr` 역산 실제 조향비 `13.28 ≈ 13.30`(직진 `vf/vr = 1.0000`) 대비 후륜 차속 기반 역산은 `13.60~13.95`로 회전율을 `4~5%` 작게 계측하며, 정지 요 트림 `-3.0°`(`#07`)에서 뒤쪽 가로선 기울기가 `+2.20° -> +0.50°`로 개선되고 `#09`(`sr=13.30 수동`, `yawOff=-3.0°`, `wDiff=45%`)가 종합 최고 품질을 기록했습니다 ([상세 분석](simulation.md)).
+
+### `v0.5.11` 실차 콜드부팅 계측 요약
+
+| 항목 | 이전 콜드부팅 (`v0.5.9~10` 첫 세션) | `v0.5.11` 첫 세션 (`-001`) | `v0.5.11` 후속 세션 (`-002`) |
+|---|---|---|---|
+| `rToRend` (기어 `R` → 첫 화면) | `3,075 ms` | **`1,146 ms`** (`openToRend = -684 ms`) | **`434 ms`** |
+| `cam0OpenOk` (HAL 오픈 지연) | `~2,600 ms+` | `798 ms` (`v0.5.12`에서 개선 대상) | **`145 ms`** |
+| 초기 검은 PGS 사선 (`uInpaint`) | 잔상 발생 | — | **깨끗이 제거됨** |
+
+---
+
 ## v0.5.11 — 콜드부팅 첫 후진 가속 · 4륜 조향비 학습 보정 · 정차 초기 웨지 보간
 
 - **콜드부팅 직후 첫 후진 진입 가속 (`RearCameraHooks` + `VavLiveGlBridge` + `settings.json`)**:

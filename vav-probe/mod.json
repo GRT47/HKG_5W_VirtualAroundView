@@ -1,16 +1,22 @@
 {
   "id": "vav-probe",
   "name": "Virtual Around View",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "hmgapi": ">=1.0.0",
   "live": true,
   "authors": ["local-dev"],
   "license": "AGPL-3.0",
-  "description": "Real-time GPU zero-copy Virtual Around View (single-rear-camera temporal BEV mosaicing) with HSCAN odometry for Gen5W Niro EV.",
+  "description": "Real-time GPU zero-copy Virtual Around View (single-rear-camera temporal BEV mosaicing) with HSCAN odometry and in-car dashboard for Gen5W Niro EV.",
   "hooks": {
     "jar": "hooks.jar",
     "entry": "dev.hkgvav.probe.VavProbeEntry"
   },
+  "apps": [
+    {
+      "package": "dev.hkgvav.dashboard",
+      "apk": "VavDashboard.apk"
+    }
+  ],
   "usb": ["VAV_PROBE"],
   "services": [
     {
@@ -20,5 +26,29 @@
       "start": "android",
       "restart": true
     }
-  ]
+  ],
+  "provides": {
+    "launcher": [
+      {
+        "id": "vav-dashboard",
+        "title": "어라운드뷰 설정",
+        "package": "dev.hkgvav.dashboard",
+        "class": ".DashboardActivity",
+        "icon": "icon.png",
+        "icon_night": "icon_night.png",
+        "icon_disabled": "icon_disabled.png",
+        "icon_disabled_night": "icon_disabled_night.png"
+      }
+    ],
+    "star_key": [
+      {
+        "id": "open-dashboard",
+        "title": "어라운드뷰 설정",
+        "activity": {
+          "package": "dev.hkgvav.dashboard",
+          "class": ".DashboardActivity"
+        }
+      }
+    ]
+  }
 }

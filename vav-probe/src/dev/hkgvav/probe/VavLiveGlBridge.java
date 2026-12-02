@@ -419,13 +419,20 @@ public final class VavLiveGlBridge {
                     retryCameraReopen(sess, cfg, "0frames_" + RETRY_WAIT_MS + "ms");
                 }
 
-                // Wait for overlay attachment & black-frame check or orphan timeout
+                // Wait for overlay attachment, black-frame check, and healthy stream flow (>= 20 frames)
                 long orphanDeadline = camStartedMs + ORPHAN_ATTACH_TIMEOUT_MS;
                 long fallbackDeadline = camStartedMs + FALLBACK_WAIT_MS;
                 boolean checkedBlackFrame = false;
+                long lastProgressAvail = availCount;
+                long lastProgressMs = SystemClock.uptimeMillis();
                 while (!stopped && sess.isActive()) {
                     long now = SystemClock.uptimeMillis();
-                    if (availCount == 0L && now >= fallbackDeadline) {
+                    long curAvail = availCount;
+                    if (curAvail > lastProgressAvail) {
+                        lastProgressAvail = curAvail;
+                        lastProgressMs = now;
+                    }
+                    if (curAvail == 0L && now >= fallbackDeadline) {
                         sess.dumpLogcatNow("vav_gl_0frames_3000ms");
                         sess.addEvent("vav_gl_watchdog_0frames_fallback");
                         RearCameraHooks.logBoot("VavLiveGl 0 frames after 3s; triggering stock fallback");
@@ -440,9 +447,29 @@ public final class VavLiveGlBridge {
                             checkedBlackFrame = true;
                             if (blackFrameDetected && !retriedReopen) {
                                 retryCameraReopen(sess, cfg, "black_frame5");
+                                lastProgressAvail = 0L;
+                                lastProgressMs = SystemClock.uptimeMillis();
+                                fallbackDeadline = lastProgressMs + FALLBACK_WAIT_MS;
                             }
                         }
-                        if (availCount > 0L && checkedBlackFrame) {
+                        long stallAgeMs = now - Math.max(lastProgressMs, attachedAt);
+                        if (curAvail < 20L && stallAgeMs >= 1200L) {
+                            if (!retriedReopen) {
+                                retryCameraReopen(sess, cfg, "stream_stalled_" + curAvail + "f");
+                                lastProgressAvail = 0L;
+                                lastProgressMs = SystemClock.uptimeMillis();
+                                fallbackDeadline = lastProgressMs + FALLBACK_WAIT_MS;
+                            } else if (stallAgeMs >= 2200L) {
+                                sess.dumpLogcatNow("vav_gl_stalled_" + curAvail + "f");
+                                sess.addEvent("vav_gl_watchdog_stalled_fallback frames=" + curAvail);
+                                RearCameraHooks.logBoot("VavLiveGl stream stalled at " + curAvail + " frames; triggering stock fallback");
+                                if (cfg.autoFallback) {
+                                    triggerFallbackAsync(fallbackHandler, "vav_gl_stalled_" + curAvail + "f");
+                                }
+                                return;
+                            }
+                        }
+                        if (curAvail >= 20L && checkedBlackFrame) {
                             return;
                         }
                     } else if (now >= orphanDeadline) {
@@ -552,6 +579,18 @@ public final class VavLiveGlBridge {
                 }
 
                 cam.setPreviewTexture(st);
+                final int myGen;
+                synchronized (lock) {
+                    myGen = this.engineGen;
+                }
+                boolean winReady = VavGlEngine.get().awaitWindowSurfaceReady(myGen, 1200L);
+                if (!winReady && !stopped) {
+                    sess.addEvent("vav_cam_win_wait_timeout");
+                }
+                if (stopped) {
+                    releaseActiveCameraLocked();
+                    return false;
+                }
                 cam.startPreview();
                 sess.perf().markCam0StartOk(SystemClock.uptimeMillis(), previewFmt, isRetry);
                 sess.addEvent(String.format(Locale.US,
@@ -719,6 +758,10 @@ public final class VavLiveGlBridge {
 
         if (sess != null) {
             sess.addEvent(VavGlEngine.get().renderer().pacerStatsEvent(stCbThreadName));
+        }
+
+        if (myGen > 0) {
+            VavGlEngine.get().cancelSessionWait(myGen);
         }
 
         if (st != null) {

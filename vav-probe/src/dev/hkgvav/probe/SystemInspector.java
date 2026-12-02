@@ -75,6 +75,8 @@ public final class SystemInspector {
                 Object pgs = asIf.invoke(null, binder);
                 sb.append("pgs_proxy=").append(pgs == null ? "null" : pgs.getClass().getName()).append('\n');
                 if (pgs != null) {
+                    sb.append("isHandoverCompleted=").append(safeInvoke(pgs, "isHandoverCompleted")).append('\n');
+                    sb.append("getHandoverStatus=").append(safeInvoke(pgs, "getHandoverStatus")).append('\n');
                     sb.append("getRvmGuideLineState=").append(safeInvoke(pgs, "getRvmGuideLineState")).append('\n');
                     sb.append("isSupportDynamicGuideLine=").append(safeInvoke(pgs, "isSupportDynamicGuideLine")).append('\n');
                     sb.append("isSupportRvmRearView=").append(safeInvoke(pgs, "isSupportRvmRearView")).append('\n');
@@ -376,6 +378,44 @@ public final class SystemInspector {
             return String.valueOf(get.invoke(null, key, ""));
         } catch (Throwable t) {
             return "";
+        }
+    }
+
+    /**
+     * Queries HKMC IPgsService for Cortex-M4 earlycamera handover completion.
+     * Returns FALSE if PGS binder isn't ready yet or explicitly reports incomplete,
+     * TRUE once handover is complete, or null if IPgsService lacks handover getters.
+     */
+    public static Boolean queryHandoverCompleted(Context ctx) {
+        try {
+            Class<?> smCls = Class.forName("android.os.ServiceManager");
+            Method getSvc = smCls.getMethod("getService", String.class);
+            IBinder binder = (IBinder) getSvc.invoke(null, "com.hkmc.micom.pgs");
+            if (binder == null) {
+                return Boolean.FALSE;
+            }
+            ClassLoader cl = ctx != null ? ctx.getClassLoader() : SystemInspector.class.getClassLoader();
+            Class<?> stubCls = Class.forName("com.hkmc.pgs.IPgsService$Stub", false, cl);
+            Method asIf = stubCls.getMethod("asInterface", IBinder.class);
+            Object pgs = asIf.invoke(null, binder);
+            if (pgs == null) {
+                return Boolean.FALSE;
+            }
+            Class<?> pgsCls = pgs.getClass();
+            String[] names = new String[] { "isHandoverCompleted", "getHandoverStatus" };
+            for (int i = 0; i < names.length; i++) {
+                try {
+                    Method m = pgsCls.getMethod(names[i]);
+                    Object res = m.invoke(pgs);
+                    if (res instanceof Boolean) {
+                        return (Boolean) res;
+                    }
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            return null;
+        } catch (Throwable ignored) {
+            return Boolean.FALSE;
         }
     }
 }

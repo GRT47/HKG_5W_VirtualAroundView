@@ -3,6 +3,7 @@ package dev.hkgvav.probe;
 import android.content.Context;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
+import android.hardware.Camera;
 import android.hardware.RearCamera;
 import android.os.Handler;
 import android.os.Looper;
@@ -41,6 +42,9 @@ public final class RearCameraHooks {
     private static final long GEAR_R_OVERLAY_DEBOUNCE_MS = 150L;
     private static final long PREOPEN_HSCAN_GUARD_MS = 3500L;
     private static final long COLD_BOOT_PREWARM_DELAY_MS = 1200L;
+    private static final long POST_HANDOVER_PREWARM_DELAY_MS = 150L;
+    private static final long HANDOVER_POLL_INTERVAL_MS = 2000L;
+    private static final int MAX_HANDOVER_POLL_ATTEMPTS = 20;
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final ExecutorService FLAG_EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
@@ -84,6 +88,13 @@ public final class RearCameraHooks {
     private static volatile boolean preOpenedByGearR;
     private static volatile boolean stockAdopted;
     private static volatile boolean coldPrewarmAttempted;
+    private static volatile boolean cmControlDisabled;
+    private static volatile boolean handoverConfirmed;
+    private static volatile boolean stockOpenSeen;
+    private static volatile int handoverPollAttempts;
+    private static volatile boolean postHandoverPrewarmScheduled;
+    private static volatile boolean cam0Prewarmed;
+    private static volatile boolean readyNoticeShown;
 
     private static volatile int lastStockW = 1140;
     private static volatile int lastStockH = 720;
@@ -112,7 +123,8 @@ public final class RearCameraHooks {
         BootLogger.installCrashFlushHandler();
         syncFileLogging(mod);
         setCameraActiveFlag(false);
-        logBoot("RearCameraHooks.install v0.5.11 in " + app.packageName + " (" + app.processName + ")");
+        logBoot("RearCameraHooks.install v0.5.12 in " + app.packageName + " (" + app.processName
+                + ") handover=" + SystemInspector.queryHandoverCompleted(app.context));
 
         if (sharedHscan == null) {
             FLAG_EXECUTOR.execute(new Runnable() {
@@ -170,6 +182,7 @@ public final class RearCameraHooks {
         hookStatusMethods(rcCls);
         hookStartPreview(rcCls);
         hookStopAndRelease(rcCls);
+        hookHandover(rcCls);
         scheduleColdBootPrewarm();
     }
 
@@ -193,6 +206,8 @@ public final class RearCameraHooks {
             @Override
             protected void beforeHookedMethod(Param param) {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                stockOpenSeen = true;
+                handoverConfirmed = true;
                 pendingOpenInMs = SystemClock.uptimeMillis();
                 try {
                     RearCamera adopted = adoptGearRPreOpenAtOpen(pendingOpenInMs);
@@ -568,6 +583,30 @@ public final class RearCameraHooks {
         });
     }
 
+    private static void hookHandover(Class<?> rcCls) {
+        tryHook(rcCls, "stopEarlyCamera", new MethodHook() {
+            @Override
+            protected void afterHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                logBoot("RearCamera.stopEarlyCamera() -> " + param.getResult());
+            }
+        });
+        tryHook(rcCls, "disableCMControl", new MethodHook() {
+            @Override
+            protected void afterHookedMethod(Param param) {
+                if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                cmControlDisabled = true;
+                handoverConfirmed = true;
+                logBoot("RearCamera.disableCMControl() -> " + param.getResult() + " (earlycamera unloaded)");
+                if (isColdBootPrewarmEnabled()) {
+                    schedulePostHandoverPrewarm();
+                } else {
+                    notifyVavReadyOnce("handover_complete");
+                }
+            }
+        });
+    }
+
     private static int[] resolveCaptureSize(ProbeSession.Config cfg, boolean liveMode) {
         int w = lastStockW > 0 ? lastStockW : 1140;
         int h = lastStockH > 0 ? lastStockH : 720;
@@ -601,7 +640,52 @@ public final class RearCameraHooks {
                 && mod.settingBoolean("cold_boot_prewarm", true);
     }
 
+    private static boolean isReadyNoticeEnabled() {
+        ModContext mod = modCtx;
+        return mod != null && mod.enabled()
+                && DEFAULT_CAPTURE_MODE.equals(mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE))
+                && mod.settingBoolean("show_ready_notice", true);
+    }
+
+    private static synchronized void notifyVavReadyOnce(String reason) {
+        if (readyNoticeShown || !isReadyNoticeEnabled()) {
+            return;
+        }
+        if (activeSession != null || isCurrentlyInReverse()) {
+            return;
+        }
+        Context ctx = loadedApp != null ? loadedApp.context : null;
+        if (ctx == null) {
+            return;
+        }
+        readyNoticeShown = true;
+        logBoot("readyBanner shown (" + reason + ")");
+        ReadyBanner.show(ctx, "어라운드뷰 준비 완료", ReadyBanner.DEFAULT_DURATION_MS);
+    }
+
+    private static boolean isEarlyCameraHandoverCompleted() {
+        if (handoverConfirmed || cmControlDisabled || stockOpenSeen) {
+            return true;
+        }
+        Context ctx = loadedApp != null ? loadedApp.context : null;
+        Boolean res = SystemInspector.queryHandoverCompleted(ctx);
+        if (Boolean.TRUE.equals(res)) {
+            handoverConfirmed = true;
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isCurrentlyInReverse() {
+        HscanTelemetry h = sharedHscan;
+        return (h != null && h.currentGear() == 7) || safeGear() == 1;
+    }
+
     private static void scheduleColdBootPrewarm() {
+        scheduleColdBootPrewarmAfter(COLD_BOOT_PREWARM_DELAY_MS);
+    }
+
+    private static void scheduleColdBootPrewarmAfter(long delayMs) {
         MAIN_HANDLER.postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -612,56 +696,138 @@ public final class RearCameraHooks {
                     }
                 });
             }
-        }, COLD_BOOT_PREWARM_DELAY_MS);
+        }, delayMs);
+    }
+
+    private static void schedulePostHandoverPrewarm() {
+        if (postHandoverPrewarmScheduled || cam0Prewarmed || !isColdBootPrewarmEnabled()) {
+            return;
+        }
+        postHandoverPrewarmScheduled = true;
+        MAIN_HANDLER.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                PREOPEN_EXECUTOR.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        runPostHandoverPrewarm();
+                    }
+                });
+            }
+        }, POST_HANDOVER_PREWARM_DELAY_MS);
     }
 
     private static void runColdBootPrewarm() {
         if (coldPrewarmAttempted) return;
-        coldPrewarmAttempted = true;
-        if (!isColdBootPrewarmEnabled()) return;
+        boolean wantPrewarm = isColdBootPrewarmEnabled();
+        boolean wantNotice = isReadyNoticeEnabled();
+        if (!wantPrewarm && !wantNotice) {
+            coldPrewarmAttempted = true;
+            return;
+        }
         if (activeSession != null) return;
-        if (cachedShellRearCam != null && cachedStockParams != null) return;
 
-        HscanTelemetry hs = sharedHscan;
-        boolean inRev = (hs != null && hs.currentGear() == 7) || safeGear() == 1;
-        if (!inRev) {
-            VavLiveGlBridge.runWithCameraHwGuard(new Runnable() {
-                @Override
-                public void run() {
-                    if (activeSession != null || (cachedShellRearCam != null && cachedStockParams != null)) {
+        if (!isEarlyCameraHandoverCompleted()) {
+            if (!cmControlDisabled && !cam0Prewarmed && handoverPollAttempts < MAX_HANDOVER_POLL_ATTEMPTS) {
+                handoverPollAttempts++;
+                if (handoverPollAttempts == 1) {
+                    logBoot("coldBoot prewarm deferred (handover incomplete)");
+                }
+                scheduleColdBootPrewarmAfter(HANDOVER_POLL_INTERVAL_MS);
+            }
+            return;
+        }
+
+        coldPrewarmAttempted = true;
+        if (wantPrewarm && (cachedShellRearCam == null || cachedStockParams == null)) {
+            boolean inRev = isCurrentlyInReverse();
+            if (!inRev) {
+                warmCamera0AndRearCache("coldBoot");
+            }
+            if (activeSession == null && (cachedShellRearCam == null || cachedStockParams == null)) {
+                ensureReflectionRearCamShell(inRev ? "cold_boot_in_r" : "cold_boot_fallback");
+            }
+        }
+        notifyVavReadyOnce("cold_boot_ready");
+    }
+
+    private static void runPostHandoverPrewarm() {
+        if (cam0Prewarmed || !isColdBootPrewarmEnabled() || activeSession != null || isCurrentlyInReverse()) {
+            notifyVavReadyOnce("post_handover_skip");
+            return;
+        }
+        warmCamera0AndRearCache("postHandover");
+        if (activeSession == null && (cachedShellRearCam == null || cachedStockParams == null)) {
+            ensureReflectionRearCamShell("post_handover_fallback");
+        }
+        notifyVavReadyOnce("post_handover");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void warmCamera0AndRearCache(final String tag) {
+        if (!isColdBootPrewarmEnabled() || activeSession != null || isCurrentlyInReverse()) {
+            return;
+        }
+        VavLiveGlBridge.runWithCameraHwGuard(new Runnable() {
+            @Override
+            public void run() {
+                if (activeSession != null || isCurrentlyInReverse()) {
+                    return;
+                }
+                long rcMs = -1L;
+                boolean rcOk = false;
+                long t0 = SystemClock.uptimeMillis();
+                IN_INTERNAL.set(Boolean.TRUE);
+                RearCamera rc = null;
+                try {
+                    rc = RearCamera.open();
+                    if (rc != null) {
+                        RearCamera.Parameters p = rc.getParameters();
+                        if (p != null) {
+                            cachedShellRearCam = rc;
+                            cachedStockParams = p;
+                            rcOk = true;
+                            rcMs = SystemClock.uptimeMillis() - t0;
+                        }
+                    }
+                } catch (Throwable t) {
+                    logBoot(tag + " hw prewarm err: " + t);
+                } finally {
+                    if (rc != null) {
+                        try { rc.release(); } catch (Throwable ignored) {}
+                    }
+                    IN_INTERNAL.set(Boolean.FALSE);
+                }
+
+                if (!cam0Prewarmed && activeSession == null && !isCurrentlyInReverse()) {
+                    if (rcOk) {
+                        try { Thread.sleep(45L); } catch (InterruptedException ignored) { return; }
+                    }
+                    if (activeSession != null || isCurrentlyInReverse()) {
                         return;
                     }
-                    HscanTelemetry h = sharedHscan;
-                    if ((h != null && h.currentGear() == 7) || safeGear() == 1) {
-                        return;
-                    }
-                    long t0 = SystemClock.uptimeMillis();
-                    IN_INTERNAL.set(Boolean.TRUE);
-                    RearCamera rc = null;
+                    long tCam0 = SystemClock.uptimeMillis();
+                    Camera cam0 = null;
                     try {
-                        rc = RearCamera.open();
-                        if (rc != null) {
-                            RearCamera.Parameters p = rc.getParameters();
-                            if (p != null) {
-                                cachedShellRearCam = rc;
-                                cachedStockParams = p;
-                                logBoot("coldBoot prewarm ok (" + (SystemClock.uptimeMillis() - t0) + "ms, hw_cache)");
-                            }
+                        cam0 = Camera.open(0);
+                        if (cam0 != null) {
+                            cam0.getParameters();
+                            cam0Prewarmed = true;
+                            long cam0Ms = SystemClock.uptimeMillis() - tCam0;
+                            logBoot(tag + " prewarm ok (rc=" + rcMs + "ms cam0=" + cam0Ms + "ms, cmDis=" + cmControlDisabled + ")");
                         }
                     } catch (Throwable t) {
-                        logBoot("coldBoot hw prewarm err: " + t);
+                        logBoot(tag + " cam0 prewarm err: " + t);
                     } finally {
-                        if (rc != null) {
-                            try { rc.release(); } catch (Throwable ignored) {}
+                        if (cam0 != null) {
+                            try { cam0.release(); } catch (Throwable ignored) {}
                         }
-                        IN_INTERNAL.set(Boolean.FALSE);
                     }
+                } else if (rcOk) {
+                    logBoot(tag + " prewarm ok (rc=" + rcMs + "ms, hw_cache)");
                 }
-            }, 45L);
-        }
-        if (activeSession == null && (cachedShellRearCam == null || cachedStockParams == null)) {
-            ensureReflectionRearCamShell(inRev ? "cold_boot_in_r" : "cold_boot_fallback");
-        }
+            }
+        }, 45L);
     }
 
     private static synchronized boolean ensureReflectionRearCamShell(String reason) {
@@ -699,6 +865,9 @@ public final class RearCameraHooks {
     }
 
     private static void scheduleGearRPreOpen(final long gearRMs) {
+        if (!isEarlyCameraHandoverCompleted()) {
+            return;
+        }
         boolean haveCache = (cachedShellRearCam != null && cachedStockParams != null);
         if (activeSession != null || (!haveCache && !isColdBootPrewarmEnabled())) {
             return;
@@ -706,7 +875,7 @@ public final class RearCameraHooks {
         PREOPEN_EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
-                if (activeSession != null) {
+                if (activeSession != null || !isEarlyCameraHandoverCompleted()) {
                     return;
                 }
                 VavLiveGlBridge.awaitCameraClosed(1200L);
@@ -737,6 +906,7 @@ public final class RearCameraHooks {
         ModContext mod = modCtx;
         if (mod == null || !mod.enabled()) return;
         if (activeSession != null) return;
+        if (!isEarlyCameraHandoverCompleted()) return;
         if (cachedShellRearCam == null || cachedStockParams == null) {
             ensureReflectionRearCamShell("gear_r_preopen");
         }
@@ -750,6 +920,7 @@ public final class RearCameraHooks {
         if (!DEFAULT_CAPTURE_MODE.equals(cfg.captureMode) || cfg.forceFallbackTest) return;
 
         setCameraActiveFlag(true);
+        ReadyBanner.dismiss();
         int[] sz = resolveCaptureSize(cfg, true);
         final ProbeSession sess;
         try {
@@ -778,6 +949,7 @@ public final class RearCameraHooks {
         openBypassedStock = true;
         preOpenedByGearR = true;
         stockAdopted = false;
+        cam0Prewarmed = true;
         logBoot("vav_live_gl gear-R preopen active: " + sess.sessionDir().getName());
 
         MAIN_HANDLER.postDelayed(new Runnable() {
@@ -845,6 +1017,7 @@ public final class RearCameraHooks {
         if (!DEFAULT_CAPTURE_MODE.equals(cfg.captureMode)) return false;
 
         setCameraActiveFlag(true);
+        ReadyBanner.dismiss();
         int[] sz = resolveCaptureSize(cfg, true);
         final ProbeSession sess;
         try {
@@ -879,11 +1052,12 @@ public final class RearCameraHooks {
         SplitScreenGuard.onVavStart(ctx, sess);
         VavLiveGlBridge vb = new VavLiveGlBridge();
         if (vb.start(ctx, sess, cfg, lastOverlayX, lastOverlayY,
-                releaseStockCam ? 35L : 0L, false, makeFallbackHandler(sess))) {
+                releaseStockCam ? 35L : 0L, true, makeFallbackHandler(sess))) {
             vavLiveBridge = vb;
             replacedByStdCam = true;
             glOwnedCamera = false;
             earlyStartedAtOpen = true;
+            cam0Prewarmed = true;
             logBoot("vav_live_gl early active (" + trigger + "): " + sess.sessionDir().getName());
             return true;
         }
@@ -908,6 +1082,7 @@ public final class RearCameraHooks {
         Context ctx = loadedApp != null ? loadedApp.context : null;
         final ProbeSession.Config cfg = readConfig(mod);
         setCameraActiveFlag(true);
+        ReadyBanner.dismiss();
         final boolean liveMode = DEFAULT_CAPTURE_MODE.equals(cfg.captureMode);
 
         int[] sz = resolveCaptureSize(cfg, liveMode);
@@ -1167,6 +1342,7 @@ public final class RearCameraHooks {
     }
 
     private static synchronized void stopEverything(String reason, boolean keepPendingIdOpen) {
+        ReadyBanner.dismiss();
         RearCamera oldGl = glRearCam;
         glRearCam = null;
         if (oldGl != null) {
@@ -1269,6 +1445,7 @@ public final class RearCameraHooks {
         cfg.recordVideo = mod.settingBoolean("record_video", false);
         cfg.autoFallback = mod.settingBoolean("auto_fallback", true);
         cfg.coldBootPrewarm = mod.settingBoolean("cold_boot_prewarm", true);
+        cfg.showReadyNotice = mod.settingBoolean("show_ready_notice", true);
         cfg.debugLogging = mod.settingBoolean("debug_logging", false);
         cfg.forceFallbackTest = mod.settingBoolean("force_fallback_test", false);
         cfg.targetFps = parseIntSafe(mod.settingString("target_fps", "10"), 10);

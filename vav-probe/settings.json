@@ -136,7 +136,13 @@
       "key": "cold_boot_prewarm",
       "type": "toggle",
       "default": true,
-      "title": "Pre-warm camera HAL & cache at boot for fast first reverse"
+      "title": "Pre-warm Camera(0) & RearCamera HAL immediately after earlycamera handover"
+    },
+    {
+      "key": "show_ready_notice",
+      "type": "toggle",
+      "default": true,
+      "title": "Show 3-second 'Around View Ready' banner after boot handover completes"
     },
     {
       "key": "show_hud_badge",

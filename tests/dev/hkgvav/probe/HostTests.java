@@ -7,7 +7,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import dev.hkgvav.dashboard.DashboardModel;
 
 /**
  * Host unit tests for HscanFramer and CanSignals, plus live Niro EV .hscan replay.
@@ -195,6 +198,7 @@ public final class HostTests {
         testFramePacerAndCanZeroAlloc();
         testPerfMetricsEarlyOpenAndPacerReuse();
         testRecordingPolicyAndRetention();
+        testDashboardModelParity();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
 
@@ -561,6 +565,29 @@ public final class HostTests {
         }
         check(cal.ratioSamples() == 0, "highway turning ignored for parking steer ratio");
 
+        // 2b) City-corner turning (D-gear 8..14 kph or shallow |SAS| < 180) MUST be ignored for steer ratio
+        CanSignals.Snapshot sCity = new CanSignals.Snapshot();
+        sCity.sasSpd = 12;
+        double[][] cityCases = new double[][] {
+                { 10.0, 130.0 },
+                { 9.0, 210.0 },
+                { 5.0, 140.0 }
+        };
+        for (int i = 0; i < cityCases.length; i++) {
+            double vk = cityCases[i][0];
+            double sasTrue = cityCases[i][1];
+            double deltaRad = Math.toRadians(sasTrue / 14.2);
+            double dv = Math.tan(deltaRad) * vk * (VavCalibration.REAR_TRACK_M / VavCalibration.WHEELBASE_M);
+            sCity.gear = 5;
+            sCity.sasDeg = sasTrue - 1.5;
+            sCity.whlRl = vk - 0.5 * dv;
+            sCity.whlRr = vk + 0.5 * dv;
+            for (int k = 0; k < 15; k++) {
+                cal.onTelemetry(CanSignals.FN_WHL_SPD11, sCity);
+            }
+        }
+        check(cal.ratioSamples() == 0, "city corners (8-14 kph or |SAS| < 180) rejected from ratio learning");
+
         // 3) Slip / rapid-whip / opposite-sign outliers MUST be rejected
         s.gear = 7;
         s.whlRl = 4.0;
@@ -641,9 +668,14 @@ public final class HostTests {
         check(Math.abs(c4w.effectiveSteerRatio() - 13.3) <= 0.15,
                 "4-wheel Ackermann calibration accurate near 13.3: " + c4w.effectiveSteerRatio());
 
-        // Real-car v0.5.10 parking telemetry CSV replay check (if USB mounted on host, read-only)
-        File parkCsv = new File("J:\\VAV_PROBE\\session-20261201-232024-491-006\\telemetry.csv");
-        if (parkCsv.isFile()) {
+        // Real-car v0.5.10 & v0.5.11 parking telemetry CSV replay checks (if USB mounted on host, read-only)
+        File[] parkCsvs = new File[] {
+                new File("J:\\VAV_PROBE\\session-20261201-232024-491-006\\telemetry.csv"),
+                new File("I:\\VAV_PROBE\\session-20261202-174558-681-002\\telemetry.csv")
+        };
+        for (int ci = 0; ci < parkCsvs.length; ci++) {
+            File parkCsv = parkCsvs[ci];
+            if (!parkCsv.isFile()) continue;
             OnlineSteerCalibrator pCal = new OnlineSteerCalibrator();
             CanSignals.Snapshot ps = new CanSignals.Snapshot();
             java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(new FileInputStream(parkCsv), "UTF-8"));
@@ -667,7 +699,7 @@ public final class HostTests {
             } finally {
                 br.close();
             }
-            check(pCal.ratioSamples() >= 50, "real-car parking CSV samples >= 50: " + pCal.ratioSamples());
+            check(pCal.ratioSamples() >= 50, "real-car parking CSV samples >= 50 (" + parkCsv.getName() + "): " + pCal.ratioSamples());
             check(pCal.effectiveSteerRatio() >= 13.10 && pCal.effectiveSteerRatio() <= 13.60,
                     "real-car parking CSV converged cleanly: " + pCal.effectiveSteerRatio());
             System.out.println("HostTests: real-car parking CSV OnlineSteerCalibrator OK (" + pCal.summary() + ")");
@@ -1244,5 +1276,65 @@ public final class HostTests {
         }
         f.setLastModified(mtime);
         return f;
+    }
+
+    private static void testDashboardModelParity() throws Exception {
+        List<DashboardModel.SettingSpec> specs = DashboardModel.ALL_SPECS;
+        check(specs.size() == 23, "DashboardModel exposes all 23 settings: " + specs.size());
+
+        Map<String, Object> defs = DashboardModel.defaultsMap();
+        check(defs.size() == 23, "defaultsMap size == 23");
+
+        File settingsFile = new File("vav-probe", "settings.json");
+        check(settingsFile.isFile(), "vav-probe/settings.json exists on host");
+        byte[] raw = new byte[(int) settingsFile.length()];
+        FileInputStream fis = new FileInputStream(settingsFile);
+        try {
+            int off = 0;
+            while (off < raw.length) {
+                int r = fis.read(raw, off, raw.length - off);
+                if (r < 0) break;
+                off += r;
+            }
+        } finally {
+            fis.close();
+        }
+        String jsonText = new String(raw, "UTF-8");
+
+        Set<String> modelKeys = new HashSet<String>();
+        for (int i = 0; i < specs.size(); i++) {
+            DashboardModel.SettingSpec sp = specs.get(i);
+            check(modelKeys.add(sp.key), "unique setting key: " + sp.key);
+            check(defs.containsKey(sp.key), "defaultsMap contains key: " + sp.key);
+            if (sp.kind == DashboardModel.KIND_TOGGLE) {
+                check(defs.get(sp.key) instanceof Boolean, "toggle default is Boolean for " + sp.key);
+                check(((Boolean) defs.get(sp.key)).booleanValue() == sp.defaultBool, "toggle default matches " + sp.key);
+            } else {
+                check(defs.get(sp.key) instanceof String, "choice default is String for " + sp.key);
+                check(sp.options != null && sp.options.length >= 2, "choice has options: " + sp.key);
+                check(DashboardModel.indexOfOption(sp, sp.defaultStr) >= 0, "defaultStr is valid option: " + sp.key);
+                for (int oi = 0; oi < sp.options.length; oi++) {
+                    check(jsonText.contains("\"value\": \"" + sp.options[oi].value + "\""),
+                            "settings.json contains option " + sp.options[oi].value + " for " + sp.key);
+                }
+            }
+            check(jsonText.contains("\"key\": \"" + sp.key + "\""), "settings.json contains key " + sp.key);
+        }
+
+        // Verify stepper bounds clamping and stepping
+        DashboardModel.SettingSpec sr = DashboardModel.findByKey("steer_ratio");
+        check(sr != null, "find steer_ratio");
+        check("12.5".equals(DashboardModel.stepChoice(sr, "auto", 1)), "steer_ratio step +1");
+        check("auto".equals(DashboardModel.stepChoice(sr, "auto", -1)), "steer_ratio clamp at min");
+        check("14.5".equals(DashboardModel.stepChoice(sr, "14.5", 1)), "steer_ratio clamp at max");
+        check(DashboardModel.displayLabel(sr, "unknown").equals("unknown"), "unknown falls back cleanly");
+
+        // Verify auto_cal parser
+        String parsed = DashboardModel.parseAutoCalSummary(
+                "v=1\nsteer_ratio=13.4860\nratio_samples=87\nsas_offset_deg=-0.7200\noffset_samples=2979\n");
+        check(parsed.contains("13.49") && parsed.contains("87") && parsed.contains("-0.72"),
+                "parseAutoCalSummary: " + parsed);
+        check(DashboardModel.parseAutoCalSummary(null).contains("없음"), "null auto_cal summary");
+        System.out.println("HostTests: DashboardModel parity (23/23 settings) OK");
     }
 }

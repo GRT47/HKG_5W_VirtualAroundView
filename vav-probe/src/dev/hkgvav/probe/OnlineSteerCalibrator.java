@@ -74,8 +74,8 @@ public final class OnlineSteerCalibrator {
                 && snap.sasSpd >= 0 && snap.sasSpd <= 25) {
             double sasCorr = snap.sasDeg - effectiveSasOffsetDeg();
             double minRatioVKph = (Math.abs(sasCorr) >= 240.0 && snap.sasSpd <= 20) ? 1.05 : 1.8;
-            if (vKph >= minRatioVKph && vKph <= 14.0
-                    && Math.abs(sasCorr) >= 90.0
+            if (vKph >= minRatioVKph && vKph <= 6.5
+                    && Math.abs(sasCorr) >= 180.0
                     && Math.abs(deltaWhlDeg) >= 5.0
                     && (deltaWhlDeg * sasCorr) > 0.0) {
                 double latAcc = Math.abs((vKph / 3.6) * ((snap.whlRr - snap.whlRl) / 3.6)
