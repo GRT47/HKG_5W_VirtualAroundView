@@ -1,5 +1,7 @@
 package dev.hkgvav.probe;
 
+import java.util.Locale;
+
 /**
  * Calibrated Kia Niro EV (DE_PE) rear-camera Kannala-Brandt fisheye intrinsics, extrinsics,
  * and physical body dimensions for real-time BEV Virtual Around View.
@@ -32,8 +34,38 @@ public final class VavCalibration {
     public static final double WIDTH_MIRRORS_M = 1.940;
     public static final double TRACK_M = 1.565;
     public static final double REAR_TRACK_M = 1.580;
+    public static final double EFFECTIVE_REAR_TRACK_M = 1.515;
+    public static final double DEFAULT_PITCH_OFFSET_DEG = 2.0;
+    public static final double DEFAULT_YAW_OFFSET_DEG = -2.0;
 
     private VavCalibration() {
+    }
+
+    /**
+     * Computes exact 4-wheel Ackermann inner steer angle (deg) from rear vs front average wheel speeds.
+     * Solves 0.5*(hypot(R - TRACK_M/2, WHEELBASE_M) + hypot(R + TRACK_M/2, WHEELBASE_M)) / R = vFront / vRear.
+     */
+    public static double solveAckermannSteerDeg(double vRear, double vFront) {
+        if (Double.isNaN(vRear) || Double.isNaN(vFront) || vRear <= 0.1 || vFront <= vRear * 1.002) {
+            return 0.0;
+        }
+        double target = vFront / vRear;
+        double halfTrack = 0.5 * TRACK_M;
+        double lo = halfTrack + 0.20;
+        double hi = 200.0;
+        for (int i = 0; i < 28; i++) {
+            double mid = 0.5 * (lo + hi);
+            double rIn = Math.hypot(mid - halfTrack, WHEELBASE_M);
+            double rOut = Math.hypot(mid + halfTrack, WHEELBASE_M);
+            double ratio = (0.5 * (rIn + rOut)) / mid;
+            if (ratio > target) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        double rCenter = 0.5 * (lo + hi);
+        return Math.toDegrees(Math.atan(WHEELBASE_M / rCenter));
     }
 
     /**
@@ -41,12 +73,19 @@ public final class VavCalibration {
      * Returns true if point lies in front of camera (zc > 0.05).
      */
     public static boolean projectGroundToImage(double xVeh, double yVeh, double[] outUv) {
+        return projectGroundToImage(xVeh, yVeh, 0.0, outUv);
+    }
+
+    /**
+     * Projects ground point (xVeh, yVeh, Z=0) with an interactive pitch trim offset in degrees.
+     */
+    public static boolean projectGroundToImage(double xVeh, double yVeh, double pitchOffsetDeg, double[] outUv) {
         double dx = -(xVeh - CAM_X);
         double dy = -yVeh;
         double dz = CAM_Z;
 
         double yaw = Math.toRadians(YAW_DEG);
-        double pitch = Math.toRadians(PITCH_DEG);
+        double pitch = Math.toRadians(PITCH_DEG + pitchOffsetDeg);
         double roll = Math.toRadians(ROLL_DEG);
 
         double cy = Math.cos(yaw);
@@ -82,5 +121,31 @@ public final class VavCalibration {
         outUv[0] = CX + FX * sc * xn;
         outUv[1] = CY + FY * sc * yn;
         return true;
+    }
+
+    /**
+     * Resolves configured preview_size against head-unit platform.
+     * On tcc897x (Niro EV), "default" maps to native analog NTSC 720x480 because Camera(0) HAL
+     * defaults to 1280x720; on other platforms (e.g. tcc803x HD cameras), "default" returns null
+     * so the camera keeps its own HAL native default resolution.
+     */
+    public static int[] resolvePreviewSize(String prefSize, String boardPlatform) {
+        String s = (prefSize == null) ? "" : prefSize.trim().toLowerCase(Locale.US);
+        if ("1280x720".equals(s)) {
+            return new int[] { 1280, 720 };
+        }
+        if ("800x480".equals(s)) {
+            return new int[] { 800, 480 };
+        }
+        if ("640x480".equals(s)) {
+            return new int[] { 640, 480 };
+        }
+        if ("720x480".equals(s)) {
+            return new int[] { 720, 480 };
+        }
+        if (boardPlatform != null && boardPlatform.toLowerCase(Locale.US).contains("tcc897")) {
+            return new int[] { 720, 480 };
+        }
+        return null;
     }
 }

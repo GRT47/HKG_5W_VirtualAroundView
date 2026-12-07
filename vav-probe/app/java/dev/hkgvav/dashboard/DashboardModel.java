@@ -86,7 +86,7 @@ public final class DashboardModel {
     private static List<SettingSpec> buildSpecs() {
         List<SettingSpec> list = new ArrayList<SettingSpec>(24);
 
-        // Category 0: 핵심 · 보정 (8)
+        // Category 0: 핵심 · 보정 (10)
         list.add(stepper("steer_ratio", CAT_TUNING,
                 "조향비 보정 (Steer Ratio)",
                 "auto: 저속 주차 자동 학습 (기본 13.3)",
@@ -100,16 +100,34 @@ public final class DashboardModel {
 
         list.add(stepper("yaw_offset_deg", CAT_TUNING,
                 "카메라 요 트림 (Yaw Trim)",
-                "좌우 회전 미세 각도 보정 (-3.0° ~ +3.0°)",
-                "0.0",
+                "좌우 회전 미세 각도 보정 (-3.0° ~ +3.0°, 권장 -2.0°)",
+                "-2.0",
                 opt("-3.0", "-3.0°", "-3.0 deg"),
-                opt("-2.0", "-2.0°", "-2.0 deg"),
+                opt("-2.5", "-2.5°", "-2.5 deg"),
+                opt("-2.0", "-2.0°", "-2.0 deg (권장)"),
+                opt("-1.5", "-1.5°", "-1.5 deg"),
                 opt("-1.0", "-1.0°", "-1.0 deg"),
                 opt("-0.5", "-0.5°", "-0.5 deg"),
-                opt("0.0", "0.0°", "0.0 deg (기본)"),
+                opt("0.0", "0.0°", "0.0 deg"),
                 opt("+0.5", "+0.5°", "+0.5 deg"),
                 opt("+1.0", "+1.0°", "+1.0 deg"),
                 opt("+2.0", "+2.0°", "+2.0 deg"),
+                opt("+3.0", "+3.0°", "+3.0 deg")));
+
+        list.add(stepper("pitch_offset_deg", CAT_TUNING,
+                "카메라 피치 트림 (Pitch Trim)",
+                "상하 기울기·사다리꼴 왜곡 보정 (-2.0° ~ +3.0°, 권장 +2.0°)",
+                "+2.0",
+                opt("-2.0", "-2.0°", "-2.0 deg"),
+                opt("-1.5", "-1.5°", "-1.5 deg"),
+                opt("-1.0", "-1.0°", "-1.0 deg"),
+                opt("-0.5", "-0.5°", "-0.5 deg"),
+                opt("0.0", "0.0°", "0.0 deg"),
+                opt("+0.5", "+0.5°", "+0.5 deg"),
+                opt("+1.0", "+1.0°", "+1.0 deg"),
+                opt("+1.5", "+1.5°", "+1.5 deg"),
+                opt("+2.0", "+2.0°", "+2.0 deg (권장)"),
+                opt("+2.5", "+2.5°", "+2.5 deg"),
                 opt("+3.0", "+3.0°", "+3.0 deg")));
 
         list.add(segmented("wheel_diff_weight", CAT_TUNING,
@@ -138,8 +156,8 @@ public final class DashboardModel {
                 true));
 
         list.add(toggle("cold_boot_prewarm", CAT_TUNING,
-                "핸드오버 직후 Camera(0) 사전 워밍",
-                "CM4 earlycamera 해제 직후 HAL 선행 예열로 첫 후진 가속",
+                "조기 핸드오버 & Camera(0) 사전 워밍",
+                "부팅 완료 직후 CameraService 조기 기동 · HAL 예열로 준비 단축",
                 true));
 
         list.add(toggle("show_ready_notice", CAT_TUNING,
@@ -179,12 +197,12 @@ public final class DashboardModel {
 
         list.add(segmented("preview_size", CAT_DISPLAY,
                 "카메라 입력 해상도",
-                "순정 NTSC 720x480 입력 해상도",
-                "720x480",
-                opt("720x480", "720x480", "720x480 (NTSC 권장)"),
+                "자동: tcc897x 720x480 / 타 차종 카메라 기본값",
+                "default",
+                opt("default", "자동", "자동 (tcc897x 720x480 / HD 네이티브)"),
+                opt("720x480", "720x480", "720x480 (NTSC)"),
                 opt("640x480", "640x480", "640x480 (VGA)"),
-                opt("1280x720", "1280x720", "1280x720 (HD)"),
-                opt("default", "기본값", "카메라 기본값")));
+                opt("1280x720", "1280x720", "1280x720 (HD)")));
 
         list.add(stepper("capture_mode", CAT_DISPLAY,
                 "동작 모드 (Operating Mode)",

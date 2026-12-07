@@ -14,6 +14,7 @@ import java.util.Locale;
  * Shares zero android.* dependencies so HostTests verifies convergence & gating on the host JVM.
  */
 public final class OnlineSteerCalibrator {
+    public static final int FORMAT_VERSION = 2;
     public static final double DEFAULT_STEER_RATIO = VavCalibration.STEER_RATIO; // 13.3
     public static final double MIN_STEER_RATIO = 11.0;
     public static final double MAX_STEER_RATIO = 16.0;
@@ -21,7 +22,9 @@ public final class OnlineSteerCalibrator {
     public static final double MAX_OBS_RATIO = 17.0;
     public static final double MAX_SAS_OFFSET_DEG = 6.0;
 
-    public static final double RATIO_PRIOR_WEIGHT = 12.0;
+    public static final double RATIO_PRIOR_WEIGHT = 16.0;
+    public static final double RATIO_ALPHA_FLOOR = 0.005;
+    public static final double RATIO_HUBER_CAP = 1.0;
     public static final int RATIO_RAMP_SAMPLES = 15;
     public static final int OFFSET_RAMP_SAMPLES = 20;
 
@@ -38,7 +41,7 @@ public final class OnlineSteerCalibrator {
         if (fn != CanSignals.FN_WHL_SPD11 || snap == null) {
             return;
         }
-        if (Double.isNaN(snap.whlRl) || Double.isNaN(snap.whlRr) || Double.isNaN(snap.sasDeg)) {
+        if (!OdometryTracker.isWheelSamplePlausible(snap) || Double.isNaN(snap.sasDeg)) {
             return;
         }
         double vKph = 0.5 * (snap.whlRl + snap.whlRr);
@@ -47,7 +50,7 @@ public final class OnlineSteerCalibrator {
         }
 
         double deltaWhlDeg = Math.toDegrees(Math.atan(
-                (VavCalibration.WHEELBASE_M / VavCalibration.REAR_TRACK_M)
+                (VavCalibration.WHEELBASE_M / VavCalibration.EFFECTIVE_REAR_TRACK_M)
                         * ((snap.whlRr - snap.whlRl) / vKph)));
 
         // 1) Straight-driving SAS zero-offset learning (Drive only, minimal steering motion)
@@ -69,27 +72,27 @@ public final class OnlineSteerCalibrator {
             }
         }
 
-        // 2) Low-speed parking STEER_RATIO learning (excludes highway understeer & rapid whip lag)
+        // 2) Low-speed parking STEER_RATIO learning (excludes highway understeer, whip lag & <1.5 kph braking tail)
         if ((snap.gear == 5 || snap.gear == 7)
-                && snap.sasSpd >= 0 && snap.sasSpd <= 25) {
+                && snap.sasSpd >= 0 && snap.sasSpd <= 20) {
             double sasCorr = snap.sasDeg - effectiveSasOffsetDeg();
-            double minRatioVKph = (Math.abs(sasCorr) >= 240.0 && snap.sasSpd <= 20) ? 1.05 : 1.8;
+            double minRatioVKph = (Math.abs(sasCorr) >= 240.0 && snap.sasSpd <= 16) ? 1.50 : 1.80;
             if (vKph >= minRatioVKph && vKph <= 6.5
                     && Math.abs(sasCorr) >= 180.0
                     && Math.abs(deltaWhlDeg) >= 5.0
                     && (deltaWhlDeg * sasCorr) > 0.0) {
                 double latAcc = Math.abs((vKph / 3.6) * ((snap.whlRr - snap.whlRl) / 3.6)
-                        / VavCalibration.REAR_TRACK_M);
+                        / VavCalibration.EFFECTIVE_REAR_TRACK_M);
                 if (latAcc <= 1.2) {
                     double deltaEff = deltaWhlDeg;
                     if (!Double.isNaN(snap.whlFl) && !Double.isNaN(snap.whlFr)
                             && Math.abs(sasCorr) >= 180.0) {
                         double vFront = 0.5 * (snap.whlFl + snap.whlFr);
                         if (vFront > vKph * 1.02) {
-                            double deltaCos = Math.toDegrees(Math.acos(clamp(vKph / vFront, 0.5, 1.0)));
-                            if (deltaCos >= 0.75 * Math.abs(deltaWhlDeg)
-                                    && deltaCos <= 1.30 * Math.abs(deltaWhlDeg)) {
-                                double blendAbs = 0.5 * (Math.abs(deltaWhlDeg) + deltaCos);
+                            double deltaVfVr = VavCalibration.solveAckermannSteerDeg(vKph, vFront);
+                            if (deltaVfVr >= 0.80 * Math.abs(deltaWhlDeg)
+                                    && deltaVfVr <= 1.25 * Math.abs(deltaWhlDeg)) {
+                                double blendAbs = 0.65 * deltaVfVr + 0.35 * Math.abs(deltaWhlDeg);
                                 deltaEff = (deltaWhlDeg >= 0.0) ? blendAbs : -blendAbs;
                             }
                         }
@@ -99,9 +102,10 @@ public final class OnlineSteerCalibrator {
                         if (ratioSamples < 100000) {
                             ratioSamples++;
                         }
-                        double alpha = Math.max(0.03, 1.0 / (ratioSamples + RATIO_PRIOR_WEIGHT));
+                        double alpha = Math.max(RATIO_ALPHA_FLOOR, 1.0 / (ratioSamples + RATIO_PRIOR_WEIGHT));
+                        double err = clamp(rObs - learnedSteerRatio, -RATIO_HUBER_CAP, RATIO_HUBER_CAP);
                         learnedSteerRatio = clamp(
-                                learnedSteerRatio + alpha * (rObs - learnedSteerRatio),
+                                learnedSteerRatio + alpha * err,
                                 MIN_STEER_RATIO, MAX_STEER_RATIO);
                         modSeq++;
                     }
@@ -148,6 +152,7 @@ public final class OnlineSteerCalibrator {
             return false;
         }
         synchronized (ioLock) {
+            int fileVersion = 1;
             double sr = DEFAULT_STEER_RATIO;
             int rSamp = 0;
             double off = 0.0;
@@ -162,7 +167,9 @@ public final class OnlineSteerCalibrator {
                     if (eq <= 0) continue;
                     String k = line.substring(0, eq).trim();
                     String v = line.substring(eq + 1).trim();
-                    if ("steer_ratio".equals(k)) {
+                    if ("v".equals(k)) {
+                        fileVersion = Integer.parseInt(v);
+                    } else if ("steer_ratio".equals(k)) {
                         sr = clamp(Double.parseDouble(v), MIN_STEER_RATIO, MAX_STEER_RATIO);
                         hasAny = true;
                     } else if ("ratio_samples".equals(k)) {
@@ -186,12 +193,22 @@ public final class OnlineSteerCalibrator {
             if (!hasAny) {
                 return false;
             }
+            boolean migrated = false;
+            if (fileVersion < FORMAT_VERSION) {
+                migrated = (rSamp > 0);
+                sr = DEFAULT_STEER_RATIO;
+                rSamp = 0;
+            }
             synchronized (this) {
                 this.learnedSteerRatio = sr;
                 this.ratioSamples = rSamp;
                 this.learnedSasOffsetDeg = off;
                 this.offsetSamples = oSamp;
-                this.savedSeq = this.modSeq;
+                if (migrated) {
+                    this.modSeq++;
+                } else {
+                    this.savedSeq = this.modSeq;
+                }
             }
             return true;
         }
@@ -223,8 +240,8 @@ public final class OnlineSteerCalibrator {
             }
             File tmp = new File(parent, f.getName() + ".tmp");
             String body = String.format(Locale.US,
-                    "v=1\nsteer_ratio=%.4f\nratio_samples=%d\nsas_offset_deg=%.4f\noffset_samples=%d\n",
-                    sr, rSamp, off, oSamp);
+                    "v=%d\nsteer_ratio=%.4f\nratio_samples=%d\nsas_offset_deg=%.4f\noffset_samples=%d\n",
+                    FORMAT_VERSION, sr, rSamp, off, oSamp);
             FileOutputStream fos = null;
             try {
                 fos = new FileOutputStream(tmp, false);

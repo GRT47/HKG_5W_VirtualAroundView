@@ -17,6 +17,7 @@ public final class VavMesh {
     public static final float VAV_X_MIN = -3.8f;
     public static final float VAV_X_MAX = 5.2f;
     public static final float VAV_Y_HALF = 4.0f;
+    public static final float FUSE_MAX_ALPHA = 0.98f;
 
     public static final class FuseMesh {
         public final float[] vertices;
@@ -55,28 +56,47 @@ public final class VavMesh {
         }
     }
 
-    private static volatile VavMesh instance;
+    private static volatile VavMesh zeroInstance;
+    private static int cachedPitchKey = Integer.MIN_VALUE;
+    private static VavMesh cachedPitchMesh;
 
+    public final float pitchOffsetDeg;
     public final FuseMesh fuse;
     public final WedgeMesh wedge;
     public final float[] gridLines;
     public final int gridVertexCount;
 
     public static synchronized VavMesh get() {
-        if (instance == null) {
-            instance = new VavMesh();
-        }
-        return instance;
+        return forPitchOffset(0.0);
     }
 
-    private VavMesh() {
-        this.fuse = buildFuseMesh();
-        this.wedge = buildWedgeMesh();
+    public static synchronized VavMesh forPitchOffset(double pitchOffsetDeg) {
+        double clamped = clamp(pitchOffsetDeg, -4.0, 4.0);
+        int key = (int) Math.round(clamped * 10.0);
+        if (key == 0) {
+            if (zeroInstance == null) {
+                zeroInstance = new VavMesh(0.0);
+            }
+            return zeroInstance;
+        }
+        if (cachedPitchMesh != null && cachedPitchKey == key) {
+            return cachedPitchMesh;
+        }
+        VavMesh built = new VavMesh(key / 10.0);
+        cachedPitchKey = key;
+        cachedPitchMesh = built;
+        return built;
+    }
+
+    private VavMesh(double pitchOffsetDeg) {
+        this.pitchOffsetDeg = (float) pitchOffsetDeg;
+        this.fuse = buildFuseMesh(pitchOffsetDeg);
+        this.wedge = buildWedgeMesh(pitchOffsetDeg);
         this.gridLines = buildGridLines();
         this.gridVertexCount = this.gridLines.length / 2;
     }
 
-    private static FuseMesh buildFuseMesh() {
+    private static FuseMesh buildFuseMesh(double pitchOffsetDeg) {
         int rows = FUSE_NX + 1;
         int cols = FUSE_NY + 1;
         int vCount = rows * cols;
@@ -99,7 +119,7 @@ public final class VavMesh {
                 verts[base] = (float) xv;
                 verts[base + 1] = (float) yv;
 
-                if (VavCalibration.projectGroundToImage(xv, yv, uv)) {
+                if (VavCalibration.projectGroundToImage(xv, yv, pitchOffsetDeg, uv)) {
                     double uPx = uv[0];
                     double vPx = uv[1];
                     double uN = clamp(uPx / VavCalibration.IMG_W, 0.0, 1.0);
@@ -119,7 +139,7 @@ public final class VavMesh {
                             * nearFade * farFade * sideFade * bmpFade;
                     double qDepth = inBounds ? clamp(0.95 - 0.87 * quality, 0.08, 0.95) : 0.99;
                     double baseAlpha = inBounds
-                            ? clamp(0.92 * nearFade * farFade * sideFade * bmpFade * (0.35 + 0.65 * Math.exp(-(dq * dq))), 0.0, 0.92)
+                            ? clamp(FUSE_MAX_ALPHA * nearFade * farFade * sideFade * bmpFade * (0.35 + 0.65 * Math.exp(-(dq * dq))), 0.0, FUSE_MAX_ALPHA)
                             : 0.0;
 
                     verts[base + 2] = (float) uN;
@@ -200,7 +220,7 @@ public final class VavMesh {
         return true;
     }
 
-    private static WedgeMesh buildWedgeMesh() {
+    private static WedgeMesh buildWedgeMesh(double pitchOffsetDeg) {
         int rows = WEDGE_NX + 1;
         int cols = WEDGE_NY + 1;
         int vCount = rows * cols;
@@ -224,7 +244,7 @@ public final class VavMesh {
                 verts[base] = ndcX;
                 verts[base + 1] = ndcY;
 
-                if (VavCalibration.projectGroundToImage(xv, yv, uv)) {
+                if (VavCalibration.projectGroundToImage(xv, yv, pitchOffsetDeg, uv)) {
                     double uPx = uv[0];
                     double vPx = uv[1];
                     double uN = clamp(uPx / VavCalibration.IMG_W, 0.0, 1.0);

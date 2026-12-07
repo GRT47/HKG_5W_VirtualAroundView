@@ -4,7 +4,7 @@
 
 # 모듈 설정 가이드 (`vav-probe/settings.json` · 차량 대시보드)
 
-> **차량 내 바로 제어 (`v0.5.12+`)**: 헤드유닛 전체 앱 메뉴 또는 핸들 **★ 사용자 버튼**의 **`어라운드뷰 설정`** 앱에서 아래 23개 전체 옵션을 원터치 토글 · `[-]`/`[+]` 스텝퍼로 조절할 수 있으며, 변경 즉시 `HmgApi.saveSettings()`로 저장되어 재부팅 없이 다음 후진부터 반영됩니다.
+> **차량 내 바로 제어 (`v0.5.13+`)**: 헤드유닛 전체 앱 메뉴 또는 핸들 **★ 사용자 버튼**의 **`어라운드뷰 설정`** 앱에서 아래 24개 전체 옵션을 원터치 토글 · `[-]`/`[+]` 스텝퍼로 조절할 수 있으며, 변경 즉시 `HmgApi.saveSettings()`로 저장되어 재부팅 없이 다음 후진부터 반영됩니다.
 
 ## 1. 기본 동작 및 화면 구성
 
@@ -13,7 +13,7 @@
 | `capture_mode` | `vav_live_gl` | 동작 모드 (`vav_live_gl` 권장, `camera_api_replace`, `rearcam_id1_gl`, `telemetry_only`) |
 | `layout_mode` | `split_1140_640` | 분할화면 레이아웃 (`split_1140_640`: `1140x720 + 640x720` 좌측 순정 버튼 유지 / `fullscreen_split`: `1280x720 + 640x720` 전체화면) |
 | `overlay_layer` | `rear_camera` | 윈도우 레이어 (`rear_camera` + `SplitScreenGuard` 권장 / `above_split`: `2045`/`2046` 시도 후 `2035` 폴백) |
-| `preview_size` | `720x480` | 카메라 해상도 (`720x480` 네이티브 NTSC 권장, `640x480`, `1280x720`, `default`) |
+| `preview_size` | `default` | 카메라 해상도 (`default`: `tcc897x`는 `720x480`, HD 타 차종은 카메라 네이티브 자동 / 수동 `720x480`, `640x480`, `1280x720`) |
 | `preview_format` | `default` | 카메라 픽셀 포맷 (`default`/`yuy2`: YUY2 권장 / `nv21`, `yv12`: Gen5W 화면 깨짐 진단 전용) |
 | `show_hud_badge` | `true` | 라이브 FPS / 기어 / 속도 / 조향각 및 P1 계측(`A/R/D/F/N`) GL HUD 배지 표시 |
 
@@ -27,11 +27,12 @@
 | `steer_ratio` | `auto` | 조향비 보정 (`auto`: 저속 주차 자동 학습 / `12.5`, `13.0`, `13.3`, `13.8`, `14.5` 수동 지정) |
 | `sas_zero_cal` | `true` | 직진 주행(`D` 6~90 km/h) 중 조향각(`SAS11`) 영점 오프셋 자동 학습·보정 |
 | `wheel_diff_weight` | `45` | 선회 시 후륜 좌/우 휠속도 차 상보 융합 비중 (`0`, `25`, `45`, `70`%) |
-| `yaw_offset_deg` | `0.0` | 후방카메라 장착 요(Yaw) 미세 트림 (`-3.0` ~ `+3.0` deg) |
+| `yaw_offset_deg` | `-2.0` | 후방카메라 장착 요(Yaw) 미세 트림 (`-3.0`, `-2.5`, `-2.0`, `-1.5`, `-1.0`, `-0.5`, `0.0` ~ `+3.0` deg) |
+| `pitch_offset_deg` | `+2.0` | 후방카메라 피치(Pitch) 미세 트림 (`-2.0` ~ `+3.0` deg, `0.5°` 간격; 사다리꼴 왜곡 보정) |
 | `live_rear_wedge` | `true` | 후방 범퍼 직후 라이브 바닥 스트립 합성 |
 | `enable_hscan` | `true` | `hscan_mux` 실시간 차속·조향각·기어 오도메트리 수신 |
 | `auto_fallback` | `true` | 3.0초 내 프레임 미수신 시 순정 Direct Display 자동 복귀 |
-| `cold_boot_prewarm` | `true` | `IPgsService` 핸드오버 확인·`disableCMControl()` 이후에만 `Camera(0)` + `RearCamera` 1회 HAL 예열 수행 (콜드부팅 중 순정 `earlycamera` 보호) |
+| `cold_boot_prewarm` | `true` | `sys.boot_completed=1` 직후 `CameraService` 조기 기동 + `IPgsService` 핸드오버(`disableCMControl()`) 확인 후 `Camera(0)` + `RearCamera` 1회 HAL 예열 수행 (콜드부팅 중 순정 `earlycamera` 보호) |
 | `show_ready_notice` | `true` | 부팅 후 핸드오버·HAL 예열 완료 시 화면 상단에 `어라운드뷰 준비 완료` 배너를 `3.0초`간 표시 후 자동 닫힘 (후진 시 즉시 숨김) |
 
 ---

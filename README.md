@@ -1,4 +1,4 @@
-# HKG Virtual Around View (`vav-probe` v0.5.12)
+# HKG Virtual Around View (`vav-probe` v0.5.14)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
@@ -11,9 +11,9 @@
 | 페이지 | 내용 |
 |---|---|
 | [설치 · 빌드 · PC 도구](docs/install.md) | HMG-API / NEMESIS USB 설치, PowerShell 빌드, 오프라인 분석 도구 |
-| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 23개 옵션 안내 |
+| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 24개 옵션 안내 |
 | [시뮬레이션 및 실차 검증](docs/simulation.md) | `v0.5.12` 실차 튜닝 분석, `v0.5.9` vs `v0.5.10` 실차 비교, BEV 모자이크·캘리브레이션 결과 |
-| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.12` 상세 변경사항 및 실차 성능 지표 |
+| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.14` 상세 변경사항 및 실차 성능 지표 |
 
 ---
 
@@ -25,21 +25,17 @@
 
 ---
 
-## 최신 버전 하이라이트 (`v0.5.12`)
+## 최신 버전 하이라이트 (`v0.5.14`)
 
-- **콜드부팅 `earlycamera` 핸드오버 보호 + 핸드오버 직후 `Camera(0)` 예열 (`SystemInspector` + `RearCameraHooks`)**:
-  - `IPgsService.isHandoverCompleted()` / `getHandoverStatus()` 게이트로 부팅 직후 Cortex-M4 `earlycamera`가 센서를 점유한 동안에는 `coldBoot prewarm`과 `gear_r_preopen`이 `Camera(0)` / `ty=2045` 오버레이로 순정 후방카메라를 가로채지 않도록 보호하고, `RearCamera.disableCMControl()`(`CM_UnloadBinary`) 완료 직후 비후진 시점에만 `RearCamera` + `Camera(0)` 1회 HAL 예열(`postHandover`)을 수행해 첫 Android 후진 진입(`v0.5.11` `cam0OpenOk 798 ms`)을 후속 세션 수준(`~0.4s`)으로 단축합니다.
-- **부팅 준비 완료 알림 배너 (`show_ready_notice`, 3초 자동 닫힘)**:
-  - 부팅 후 `earlycamera` 핸드오버 및 HAL 예열이 끝나면 화면 상단 중앙에 `어라운드뷰 준비 완료` 배너를 `3.0초`간 표시했다가 자동으로 닫으며(후진 진입 시 즉시 숨김), 대시보드에서 켜고 끌 수 있습니다.
-- **Mali-400 `windowSurface` 선행 대기 & 스트림 정체 워치독 (`VavGlEngine` + `VavLiveGlBridge`)**:
-  - `open.before_bypass`도 즉시 오버레이 `SurfaceView`를 생성(`attachOverlayNow=true`)하고, `Camera(0).startPreview()` 직전 `windowSurface` 준비를 대기(`awaitWindowSurfaceReady`)해 Pbuffer 구간 `BufferQueue` 데드락(`mQueue is full` / 1프레임 정지)을 차단하며, `20`프레임 미만 정체(`>= 1.2s`) 시 YUY2 재시도 후 순정 복귀를 자동 수행합니다.
-- **차량 내 터치 설정 대시보드 앱 번들 (`VavDashboard.apk` · `어라운드뷰 설정`)**:
-  - 순정 전체 앱 메뉴와 핸들 사용자 버튼(★)에 `어라운드뷰 설정` 앱을 추가했습니다. `1920x720` 가로 화면에서 조향비·요 트림·카메라 지연·USB 녹화·콜드부팅·준비 완료 알림 등 **23개 전체 설정**을 원터치 토글 · `[-]`/`[+]` 스텝퍼 · 세그먼트 버튼으로 조작하면 `HmgApi.saveSettings()`로 재부팅 없이 즉시 반영됩니다.
-- **주차 전용 자동 조향비 학습 (`OnlineSteerCalibrator`)**: 시내 `D`단 코너링(`8~14 km/h`, `|SAS| < 180°`)에 의한 `sr` 상향 드리프트(`13.99`)를 차단하고 저속 주차 선회(`<= 6.5 km/h`, `|SAS| >= 180°`)에서만 학습하도록 정교화했습니다.
-- **`v0.5.10` ~ `v0.5.11` 실차 검증 기반**:
-  - **회전각 정합 (`v0.5.10`)**: 총 회전각 **`-80.15°` -> `-88.79°`** (`SR=13.35 auto`, 측면 `~16 cm` 단차 · PGS 그림자 제거)
-  - **내장 USB 녹화 (`v0.5.10`)**: `512x192@10fps` H.264 `.mp4` **6/6회 저장 성공** (`52.54초 / 434프레임 / 5.43 MB`, `drops 0`)
-  - **콜드부팅 첫 후진 개선 (`v0.5.11`)**: `rToRend 3,075 ms -> 1,146 ms` (후속 세션 **`434 ms`**, PGS 초기 사선 보간 검증 완료)
+- **카메라 피치/요 기본 보정 & 4륜 아커만 조향비 학습 `v2` (`VavCalibration` + `VavMesh` + `OnlineSteerCalibrator`)**:
+  - 동적 피치 트림(`pitch_offset_deg`, 기본 `+2.0°`)과 요 트림 기본값(`yaw_offset_deg`, 기본 `-2.0°`)을 적용해 실차 사다리꼴 왜곡(`2.47 m → 2.50 m`)과 한쪽 번짐을 기본 설정에서 바로 해소했습니다 (`24`개 전체 설정 대시보드 지원).
+  - 4륜 아커만 정확해(`solveAckermannSteerDeg` · `EFFECTIVE_REAR_TRACK_M = 1.515`), `auto_cal.txt` `v=2` 마이그레이션, `1.50 kph` 브레이킹 게이트 및 Huber 클램프 EMA로 `steer_ratio=auto`가 실차 `13.27`로 안정 수렴합니다.
+- **주행 중 `R ↔ D` 롤링 변속 이중선(고스팅) 완화 (`OdometryTracker` + `VavGlRenderer`)**:
+  - 방향 불확실 구간 및 반전 직후 `2`프레임 FBO 퓨징 일시 정지, 반전 시 색상 버퍼를 유지한 `GL_DEPTH_BUFFER_BIT` 선택 초기화, `FUSE_MAX_ALPHA = 0.98` 및 `DEPTH_DECAY_PER_M = 0.065` 적용으로 빠른 변속 시 이중선 잔상을 억제합니다.
+- **`system_server` 무접촉 조기 핸드오버 + 타 차종(`IKPE2`/`tcc803x`) 안전장치 (`RearCameraHooks` + `OdometryTracker` + `SystemInspector`)**:
+  - `rearcamera` 프로세스 내 `CameraService` 조기 기동 및 `500 ms` 핸드오버 폴링으로 부팅 후 준비 시간을 단축합니다.
+  - 미지원 차종에서 잘못된 `WHL_SPD11` 수신(`3`회 연속 이상치) 시 오도메트리·월드 FBO 퓨징·`auto_cal`을 자동 동결하고 황색 HUD 경고(`CAN UNSUPPORTED (WHL ERR)`)를 띄우며, 플랫폼별 `preview_size=default` 자동 선택(`tcc897x`: `720x480` / HD 타 차종: 카메라 네이티브) 및 `tcc803x` `RearCamera` 리플렉션 호환을 적용했습니다 (`HostTests` **8,175 checks** 통과).
+- **이전 주요 기반 (`v0.5.10 ~ v0.5.12`)**: `earlycamera` 핸드오버 보호 게이트, Mali-400 `windowSurface` 선행 대기(`drops=0`), `VavDashboard.apk` 내장 대시보드, USB `.mp4` 녹화(`512x192@10fps`, `10/10` 저장 성공).
 
 [전체 변경 이력 보기](docs/changelog.md) · [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)
 
@@ -82,19 +78,22 @@
 - 4개 세션 모두 직진 시 전/후륜 속도비 `vf/vr = 1.0000`으로 타이어 반경 오차가 `0%`이며, 풀락 선회(`|SAS| >= 400°`)에서 **윤거와 무관한 전/후륜 속도비 `vf/vr`**로 역산한 실제 조향비는 `13.30 / 13.18 / 13.34 / 13.31`(평균 **`13.28 ≈ 13.30`**)입니다.
 - 반면 에폭시 바닥 풀락 선회 시 **후륜 휠속도 차 `(RR-RL)/1.580`**는 회전율을 `4~5%` 작게(`13.60 ~ 13.95`, 유효 윤거 `~1.515m` 효과) 읽어, `auto` 모드가 조향비를 `13.5~13.6`으로 상향 학습했고 `wDiff 70%`(`_10.mp4`) 역시 속도 램프(`1.2~2.5 kph`) 초입 특성상 `45%` 대비 `-0.8°`만 부족회전 방향으로 당겼습니다.
 
-### 대시보드 권장 설정 (현 `v0.5.12` 기준)
+### 대시보드 기본 설정 (`v0.5.14` 반영 완료)
 
-| 설정 항목 | 추천값 | 이유 |
+`v0.5.14`부터 아래 교정값이 **기본값으로 자동 적용**됩니다 (`steer_ratio=auto(v2)`, `yaw_offset_deg=-2.0°`, `pitch_offset_deg=+2.0°`, `wheel_diff_weight=45%`, `preview_size=default`).
+
+| 설정 항목 | 기본/권장값 | 이유 |
 |---|---|---|
-| **조향비 (`steer_ratio`)** | **`13.3` (수동 고정)** | `vf/vr` 실측 평균 `13.28`과 일치, `auto` 부족회전 방지 |
-| **카메라 요 트림 (`yaw_offset_deg`)** | **`-2.0° ~ -2.5°`** | 뒤쪽 가로선 수평 + 우측선 번짐 해소 + 좌하단 쐐기 균형 |
-| **후륜 휠속도 가중치 (`wheel_diff_weight`)** | **`20% ~ 30%`** | `70%` 대비 부족회전 편향을 줄이면서 휠슬립 완충 유지 |
+| **조향비 (`steer_ratio`)** | **`auto` (`v2`, 기준 `13.3`)** | 4륜 아커만 `vf/vr` + `EFFECTIVE_REAR_TRACK_M=1.515`로 실차 `13.27` 자동 수렴 |
+| **카메라 요 · 피치 트림** | **`yaw -2.0°` / `pitch +2.0°`** | 뒤쪽 가로선 수평 + 사다리꼴 왜곡(`2.47→2.50 m`) · 우측 번짐 해소 |
+| **후륜 휠속도 가중치 (`wheel_diff_weight`)** | **`45%`** | 유효 윤거 `1.515 m` 적용으로 `auto`와 조향각 단독 사이에서 일관 정합 |
+| **카메라 입력 해상도 (`preview_size`)** | **`default` (자동)** | `tcc897x`는 `720x480` 유지, HD 카메라 타 차종은 네이티브 기본값 유지 |
 
 ---
 
 ## 빠른 시작 (HMG-API USB 설치)
 
-1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.12-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.12.zip`, `USB:\VAV_PROBE\.keep`).
+1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.14-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.14.zip`, `USB:\VAV_PROBE\.keep`).
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 3. 설치 후 전체 앱 메뉴(또는 ★ 사용자 버튼 설정)에서 **어라운드뷰 설정**을 열어 튜닝할 수 있으며, NEMESIS 설치 및 소스 빌드 방법은 [상세 설치·빌드 가이드](docs/install.md)를 참고하세요.
 

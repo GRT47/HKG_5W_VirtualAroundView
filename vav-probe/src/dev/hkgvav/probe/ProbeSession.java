@@ -28,7 +28,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
 
     public static final class Config {
         public String captureMode = "vav_live_gl";
-        public String previewSize = "720x480";
+        public String previewSize = "default";
         public String layoutMode = "split_1140_640";
         public String overlayLayer = "rear_camera";
         public int cameraLatencyMs = 60;
@@ -38,7 +38,8 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         public boolean sasZeroCal = true;
         public double effectiveSasOffsetDeg = 0.0;
         public int wheelDiffWeightPct = 45;
-        public double yawOffsetDeg = 0.0;
+        public double yawOffsetDeg = VavCalibration.DEFAULT_YAW_OFFSET_DEG;
+        public double pitchOffsetDeg = VavCalibration.DEFAULT_PITCH_OFFSET_DEG;
         public String previewFormat = "default";
         public boolean liveRearWedge = true;
         public boolean showHudBadge = true;
@@ -119,6 +120,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     private volatile String frame0Summary = "none";
     private volatile String stopReason = "";
     private volatile String systemDiag = "";
+    private volatile boolean canIncompatLogged;
 
     public ProbeSession(Config cfg, Context ctx, RearCamera cam, int w, int h, int format) throws IOException {
         this(cfg, ctx, cam, w, h, format, null);
@@ -187,10 +189,10 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         this.active = true;
 
         addEvent(String.format(Locale.US,
-                "session_start mode=%s layout=%s layer=%s lat=%dms sr=%.2f(%s) sasOff=%+.2f wDiff=%d%% yawOff=%+.1f coldPre=%s dbg=%s rec=%s fps=%d maxDur=%ds maxSize=%dMB cam=%dx%d fmt=%d",
+                "session_start mode=%s layout=%s layer=%s lat=%dms sr=%.2f(%s) sasOff=%+.2f wDiff=%d%% yawOff=%+.1f pitchOff=%+.1f coldPre=%s dbg=%s rec=%s fps=%d maxDur=%ds maxSize=%dMB cam=%dx%d fmt=%d",
                 cfg.captureMode, cfg.layoutMode, cfg.overlayLayer, cfg.cameraLatencyMs,
                 cfg.effectiveSteerRatio, cfg.steerRatioMode, cfg.effectiveSasOffsetDeg,
-                cfg.wheelDiffWeightPct, cfg.yawOffsetDeg, cfg.coldBootPrewarm,
+                cfg.wheelDiffWeightPct, cfg.yawOffsetDeg, cfg.pitchOffsetDeg, cfg.coldBootPrewarm,
                 cfg.debugLogging, cfg.recordVideo, cfg.targetFps, cfg.maxDurationSec, cfg.maxSessionMb, this.width, this.height, this.format));
 
         if (!this.liveMode) {
@@ -416,6 +418,17 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     public String hudLine() {
         signals.snapshotInto(hudSnap);
         CanSignals.Snapshot s = hudSnap;
+        if (odometry.isCanIncompatible()) {
+            if (liveMode && !fallbackTriggered) {
+                String recPrefix = recordingActive ? "REC | " : "";
+                return String.format(Locale.US,
+                        "%sVAV 0.5.14 | A:%.0f R:%.0f D:%d | CAN UNSUPPORTED (WHL ERR)",
+                        recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops());
+            }
+            return String.format(Locale.US,
+                    "VAV 0.5.14 %s | RX:%d SAVE:%d | CAN UNSUPPORTED (WHL ERR)",
+                    shortModeTag(), rxFrames, savedFrames);
+        }
         String gStr;
         switch (s.gear) {
             case 0: gStr = "P"; break;
@@ -434,14 +447,14 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                     ? (cfg.steerAutoLearned ? "a" : "*")
                     : "";
             return String.format(Locale.US,
-                    "%sVAV 0.5.12 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f | SR:%.1f%s",
+                    "%sVAV 0.5.14 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f | SR:%.1f%s",
                     recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
                     perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph,
                     cfg.effectiveSteerRatio, srSuffix);
         }
         String modeTag = shortModeTag();
         return String.format(Locale.US,
-                "VAV 0.5.12 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
+                "VAV 0.5.14 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
                 modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
@@ -645,6 +658,11 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     public void onRelevantRecord(int fn, CanSignals.Snapshot s, long tMs) {
         if (!active || stopped) return;
         odometry.onTelemetry(fn, s, tMs);
+        if (odometry.isCanIncompatible() && !canIncompatLogged) {
+            canIncompatLogged = true;
+            addEvent("can_incompatible invalid_whl=" + odometry.invalidWhlCount());
+            RearCameraHooks.logBoot("CAN incompatible detected (WHL_SPD11 out of range); odometry frozen");
+        }
         if (liveMode && fn == CanSignals.FN_VCU1 && s.gear >= 0 && s.gear != lastReportedGear) {
             lastReportedGear = s.gear;
             SplitScreenGuard.onGearChanged(s.gear);
@@ -774,7 +792,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.12 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.14 Report ===\n");
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');
         sb.append(String.format(Locale.US, "duration_ms=%d stop_reason=%s\n", durMs, stopReason));
         sb.append(String.format(Locale.US,
@@ -805,6 +823,9 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
             sb.append("enable_hscan=false\n");
         }
         sb.append(signals.summaryText());
+        sb.append(String.format(Locale.US,
+                "odometry_can_incompatible=%s valid_whl=%d invalid_whl=%d\n",
+                odometry.isCanIncompatible(), odometry.validWhlCount(), odometry.invalidWhlCount()));
 
         sb.append("\n=== Lifecycle Events ===\n");
         synchronized (events) {

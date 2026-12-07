@@ -198,6 +198,8 @@ public final class HostTests {
         testFramePacerAndCanZeroAlloc();
         testPerfMetricsEarlyOpenAndPacerReuse();
         testRecordingPolicyAndRetention();
+        testCanIncompatibilityGuard();
+        testPreviewSizePlatformPolicy();
         testDashboardModelParity();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
@@ -213,17 +215,20 @@ public final class HostTests {
         check(wedge.indexCount > 50 && (wedge.indexCount % 3) == 0, "wedge non-empty triangles: " + wedge.indexCount);
         check(mesh.gridVertexCount == 32, "grid 16 lines = 32 verts");
 
+        float maxFuseAlpha = 0.0f;
         for (int i = 0; i < fuse.vertexCount; i++) {
             int b = i * VavMesh.FUSE_FLOATS_PER_VERT;
             float uN = fuse.vertices[b + 2];
             float vN = fuse.vertices[b + 3];
             float alpha = fuse.vertices[b + 4];
             float qDepth = fuse.vertices[b + 6];
+            if (alpha > maxFuseAlpha) maxFuseAlpha = alpha;
             check(uN >= 0.0f && uN <= 1.0f, "fuse uN in [0,1]");
             check(vN >= 0.0f && vN <= 1.0f, "fuse vN in [0,1]");
-            check(alpha >= 0.0f && alpha <= 0.921f, "fuse alpha in [0,0.92]");
+            check(alpha >= 0.0f && alpha <= VavMesh.FUSE_MAX_ALPHA + 0.001f, "fuse alpha in [0,0.98]: " + alpha);
             check(qDepth >= 0.079f && qDepth <= 0.991f, "fuse qDepth in [0.08,0.99]");
         }
+        check(maxFuseAlpha > 0.94f, "fuse peak alpha > 0.94 for crisp overwrite: " + maxFuseAlpha);
         // Verify qDepth sweet spot near (-0.866 - 0.58, 0) beats far edge & bumper edge
         int cols = VavMesh.FUSE_NY + 1;
         float sweetDepth = 1.0f;
@@ -307,6 +312,18 @@ public final class HostTests {
         check(maxRadius <= 6.05 && maxRadius < activeHalf, "toroidal radius <= 6.05 < 6.6: " + maxRadius);
         int activeCells = (int) Math.ceil((2.0 * activeHalf) / cellM);
         check(64 - activeCells >= 4, "toroidal clear margin >= 4 cells: " + (64 - activeCells));
+
+        // Verify pitch-offset mesh caching & bounds across +-2.0 deg trim
+        check(VavMesh.forPitchOffset(0.0) == mesh, "VavMesh.forPitchOffset(0.0) returns singleton get()");
+        VavMesh meshP2 = VavMesh.forPitchOffset(2.0);
+        check(meshP2 == VavMesh.forPitchOffset(2.0), "VavMesh.forPitchOffset(+2.0) cached");
+        VavMesh meshM2 = VavMesh.forPitchOffset(-2.0);
+        check(meshM2 == VavMesh.forPitchOffset(-2.0), "VavMesh.forPitchOffset(-2.0) cached");
+        check(meshP2.fuse.indexCount > 100 && meshP2.wedge.indexCount > 50,
+                "pitch +2.0 non-empty mesh: fuse=" + meshP2.fuse.indexCount + " wedge=" + meshP2.wedge.indexCount);
+        check(meshM2.fuse.indexCount > 100 && meshM2.wedge.indexCount > 50,
+                "pitch -2.0 non-empty mesh: fuse=" + meshM2.fuse.indexCount + " wedge=" + meshM2.wedge.indexCount);
+
         System.out.println(String.format("HostTests: VavMesh OK (fuse=%d idx, wedge=%d idx, errU=%.2fpx, errV=%.2fpx, r=%.2fm)",
                 fuse.indexCount, wedge.indexCount, maxErrU, maxErrV, maxRadius));
     }
@@ -326,6 +343,11 @@ public final class HostTests {
         check(span1m > 620.0 && span1m < 720.0, "1m 2.0m-span plausible: " + span1m);
         check(uvM[1] > 380.0 && uvM[1] < 450.0, "1m vertical coord plausible: " + uvM[1]);
 
+        double[] uvMPlus2 = new double[2];
+        check(VavCalibration.projectGroundToImage(x1m, 0.0, 2.0, uvMPlus2), "1m mid (+2.0 pitch) visible");
+        check(uvMPlus2[1] < uvM[1] - 5.0, "+2.0 deg downward camera pitch shifts ground pixel higher in image: "
+                + uvMPlus2[1] + " vs " + uvM[1]);
+
         double xHalf = -VavCalibration.REAR_OVERHANG_M - 0.5;
         check(VavCalibration.projectGroundToImage(xHalf, 0.0, uvM), "0.5m mid visible");
         check(uvM[1] > 500.0 && uvM[1] < 580.0, "0.5m vertical coord plausible: " + uvM[1]);
@@ -333,6 +355,18 @@ public final class HostTests {
         double xFar = -VavCalibration.REAR_OVERHANG_M - 2.5;
         check(VavCalibration.projectGroundToImage(xFar, 0.0, uvM), "2.5m mid visible");
         check(uvM[1] > 240.0 && uvM[1] < 310.0, "2.5m vertical coord plausible: " + uvM[1]);
+
+        // Verify exact 4-wheel Ackermann steer-angle solver accuracy (< 0.01 deg error)
+        double[] deltas = new double[] { 15.0, 25.0, 35.0 };
+        for (int i = 0; i < deltas.length; i++) {
+            double d = deltas[i];
+            double R = VavCalibration.WHEELBASE_M / Math.tan(Math.toRadians(d));
+            double vRear = 2.5;
+            double vFront = vRear * 0.5 * (Math.hypot(R - 0.5 * VavCalibration.TRACK_M, VavCalibration.WHEELBASE_M)
+                    + Math.hypot(R + 0.5 * VavCalibration.TRACK_M, VavCalibration.WHEELBASE_M)) / R;
+            double solved = VavCalibration.solveAckermannSteerDeg(vRear, vFront);
+            checkClose(solved, d, 0.01, "solveAckermannSteerDeg for delta=" + d);
+        }
     }
 
     private static void testOdometrySyntheticAndTroughReversal() {
@@ -423,16 +457,24 @@ public final class HostTests {
         s2.gear = 7;
         s2.whlRl = s2.whlRr = 0.28;
         o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1300L);
+        o2.latest(p);
+        check(p.directionUncertain && p.reversalCount == 0,
+                "rolling D->R pre-flip sets directionUncertain=true, reversalCount=0");
         s2.whlRl = s2.whlRr = 0.25;
         o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1400L);
         o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1550L); // lowDur=250ms >= 220ms -> flip
         o2.latest(p);
+        check(!p.directionUncertain && p.reversalCount == 1,
+                "plateau flip clears directionUncertain and increments reversalCount=1");
         double xAtFlip = p.x;
         s2.whlRl = s2.whlRr = 1.2;
         o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1750L);
         o2.onTelemetry(CanSignals.FN_WHL_SPD11, s2, 1950L);
         o2.latest(p);
         check(p.x < xAtFlip - 0.05, "0.25 kph 250ms plateau flips to reverse cleanly: flip=" + xAtFlip + " after=" + p.x);
+        o2.reset();
+        o2.latest(p);
+        check(!p.directionUncertain && p.reversalCount == 0, "reset() clears reversalCount and directionUncertain");
 
         // 3) Hard anti-lock safety timeout (1800ms) even if speed stays non-decreasing at 0.9 kph
         OdometryTracker o3 = new OdometryTracker();
@@ -458,6 +500,7 @@ public final class HostTests {
     private static void testSteerRatioAndWheelDiffFusion() {
         checkClose(VavCalibration.STEER_RATIO, 13.3, 1e-6, "Niro EV DE steer ratio == 13.3");
         checkClose(VavCalibration.REAR_TRACK_M, 1.580, 1e-6, "Niro EV DE rear track == 1.580");
+        checkClose(VavCalibration.EFFECTIVE_REAR_TRACK_M, 1.515, 1e-6, "Niro EV DE effective rear track == 1.515");
 
         OdometryTracker.Pose p = new OdometryTracker.Pose();
         double dtSec = 0.1;
@@ -483,7 +526,7 @@ public final class HostTests {
         // 2) Sharp turn with realistic ~12.5:1 rear-wheel differential activates gated complementary fusion
         double omegaTrue = (vMps / VavCalibration.WHEELBASE_M)
                 * Math.tan(Math.toRadians(sasDeg / 12.5));
-        double dV_kph = -omegaTrue * VavCalibration.REAR_TRACK_M * 3.6; // (whlRr - whlRl) in reverse
+        double dV_kph = -omegaTrue * VavCalibration.EFFECTIVE_REAR_TRACK_M * 3.6; // (whlRr - whlRl) in reverse
         OdometryTracker oFused = new OdometryTracker();
         CanSignals.Snapshot sFused = new CanSignals.Snapshot();
         sFused.gear = 7;
@@ -606,12 +649,12 @@ public final class HostTests {
         check(cal.ratioSamples() == 0, "outliers rejected cleanly");
 
         // 4) Low-speed D and R parking turns with true ratio 12.6
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < 60; i++) {
             int g = (i % 2 == 0) ? 5 : 7;
             double trueSas = (i % 3 == 0) ? 350.0 : -320.0;
             double vKph = 4.0;
             double deltaRad = Math.toRadians(trueSas / 12.6);
-            double dv = Math.tan(deltaRad) * vKph * (VavCalibration.REAR_TRACK_M / VavCalibration.WHEELBASE_M);
+            double dv = Math.tan(deltaRad) * vKph * (VavCalibration.EFFECTIVE_REAR_TRACK_M / VavCalibration.WHEELBASE_M);
             s.gear = g;
             s.sasSpd = 12;
             s.sasDeg = trueSas + (-1.5);
@@ -619,12 +662,12 @@ public final class HostTests {
             s.whlRr = vKph + 0.5 * dv;
             cal.onTelemetry(CanSignals.FN_WHL_SPD11, s);
         }
-        check(cal.hasLearnedRatio() && cal.ratioSamples() == 40,
-                "40 valid parking turns learned: " + cal.ratioSamples());
+        check(cal.hasLearnedRatio() && cal.ratioSamples() == 60,
+                "60 valid parking turns learned: " + cal.ratioSamples());
         check(Math.abs(cal.effectiveSteerRatio() - 12.6) <= 0.20,
                 "learned parking steer ratio converged near 12.6: " + cal.effectiveSteerRatio());
 
-        // 5) File persistence round-trip, deduplication, & real-car 4-wheel Ackermann learning check
+        // 5) File persistence round-trip, v=1 -> v=2 migration, & real-car 4-wheel Ackermann learning check
         File tmpCal = new File(System.getProperty("java.io.tmpdir"), "vav_autocal_test_" + System.nanoTime() + ".txt");
         try {
             check(cal.saveToFile(tmpCal), "saveToFile succeeded");
@@ -637,11 +680,30 @@ public final class HostTests {
             checkClose(loaded.effectiveSasOffsetDeg(), cal.effectiveSasOffsetDeg(), 1e-3, "round-trip sasOffset matches");
             check(loaded.ratioSamples() == cal.ratioSamples() && loaded.offsetSamples() == cal.offsetSamples(),
                     "round-trip sample counts match");
+
+            // v=1 -> v=2 migration: reset stale biased ratio while preserving learned sas_offset_deg
+            java.io.FileOutputStream mfos = new java.io.FileOutputStream(tmpCal);
+            try {
+                mfos.write("v=1\nsteer_ratio=13.5900\nratio_samples=944\nsas_offset_deg=-0.7200\noffset_samples=2979\n".getBytes("US-ASCII"));
+            } finally {
+                mfos.close();
+            }
+            OnlineSteerCalibrator mig = new OnlineSteerCalibrator();
+            check(mig.loadFromFile(tmpCal), "v1 migration load succeeded");
+            check(mig.ratioSamples() == 0, "v1 ratio_samples reset to 0: " + mig.ratioSamples());
+            checkClose(mig.effectiveSteerRatio(), VavCalibration.STEER_RATIO, 1e-6, "v1 biased steer_ratio reset to 13.3");
+            check(mig.offsetSamples() == 2979, "v1 offset_samples preserved: " + mig.offsetSamples());
+            checkClose(mig.effectiveSasOffsetDeg(), -0.72, 1e-4, "v1 sas_offset_deg preserved");
+            check(mig.isDirty(), "v1 migration marks dirty to persist v2");
+            check(mig.saveToFile(tmpCal), "migrated saveToFile writes v2");
+            OnlineSteerCalibrator migReload = new OnlineSteerCalibrator();
+            check(migReload.loadFromFile(tmpCal) && !migReload.isDirty(), "reloading v2 stays clean");
         } finally {
             if (tmpCal.exists()) tmpCal.delete();
         }
 
-        // Rapid whip sasSpd=40 (>25) must be rejected; steady deep-lock low-speed (v=1.10, sas=470) with 4-wheel Ackermann must learn accurately
+        // Rapid whip sasSpd=40 (>20) and slow braking-tail (v=1.25 kph) must be rejected;
+        // steady deep-lock low-speed (v=1.60, sas=470) with 4-wheel Ackermann must learn accurately
         OnlineSteerCalibrator c4w = new OnlineSteerCalibrator();
         CanSignals.Snapshot s4 = new CanSignals.Snapshot();
         s4.gear = 7;
@@ -650,28 +712,40 @@ public final class HostTests {
         s4.whlRl = 1.8;
         s4.whlRr = 2.6;
         c4w.onTelemetry(CanSignals.FN_WHL_SPD11, s4);
-        check(c4w.ratioSamples() == 0, "sasSpd=40 (>25) whip rejected");
+        check(c4w.ratioSamples() == 0, "sasSpd=40 (>20) whip rejected");
 
         double delta4Rad = Math.toRadians(470.0 / 13.3);
         double rAck = VavCalibration.WHEELBASE_M / Math.tan(delta4Rad);
-        double v4 = 1.10;
+        double vTail = 1.25;
         s4.sasSpd = 0;
-        s4.whlRl = v4 * (rAck - 0.5 * VavCalibration.REAR_TRACK_M) / rAck;
-        s4.whlRr = v4 * (rAck + 0.5 * VavCalibration.REAR_TRACK_M) / rAck;
-        double rFront = Math.hypot(rAck, VavCalibration.WHEELBASE_M);
-        s4.whlFl = v4 * (rFront - 0.5 * VavCalibration.TRACK_M) / rAck;
-        s4.whlFr = v4 * (rFront + 0.5 * VavCalibration.TRACK_M) / rAck;
+        s4.whlRl = vTail * (rAck - 0.5 * VavCalibration.EFFECTIVE_REAR_TRACK_M) / rAck;
+        s4.whlRr = vTail * (rAck + 0.5 * VavCalibration.EFFECTIVE_REAR_TRACK_M) / rAck;
+        c4w.onTelemetry(CanSignals.FN_WHL_SPD11, s4);
+        check(c4w.ratioSamples() == 0, "braking-tail v=1.25 kph (<1.50 kph) rejected");
+
+        double v4 = 1.60;
+        s4.sasSpd = 0;
+        s4.whlRl = v4 * (rAck - 0.5 * VavCalibration.EFFECTIVE_REAR_TRACK_M) / rAck;
+        s4.whlRr = v4 * (rAck + 0.5 * VavCalibration.EFFECTIVE_REAR_TRACK_M) / rAck;
+        double rFrontIn = Math.hypot(rAck - 0.5 * VavCalibration.TRACK_M, VavCalibration.WHEELBASE_M);
+        double rFrontOut = Math.hypot(rAck + 0.5 * VavCalibration.TRACK_M, VavCalibration.WHEELBASE_M);
+        s4.whlFl = v4 * rFrontIn / rAck;
+        s4.whlFr = v4 * rFrontOut / rAck;
         for (int i = 0; i < 40; i++) {
             c4w.onTelemetry(CanSignals.FN_WHL_SPD11, s4);
         }
         check(c4w.ratioSamples() == 40, "deep-lock low-speed 4-wheel samples accepted: " + c4w.ratioSamples());
-        check(Math.abs(c4w.effectiveSteerRatio() - 13.3) <= 0.15,
+        check(Math.abs(c4w.effectiveSteerRatio() - 13.3) <= 0.10,
                 "4-wheel Ackermann calibration accurate near 13.3: " + c4w.effectiveSteerRatio());
 
-        // Real-car v0.5.10 & v0.5.11 parking telemetry CSV replay checks (if USB mounted on host, read-only)
+        // Real-car v0.5.10, v0.5.11, and v0.5.12 parking telemetry CSV replay checks (if USB mounted on host, read-only)
         File[] parkCsvs = new File[] {
                 new File("J:\\VAV_PROBE\\session-20261201-232024-491-006\\telemetry.csv"),
-                new File("I:\\VAV_PROBE\\session-20261202-174558-681-002\\telemetry.csv")
+                new File("I:\\VAV_PROBE\\session-20261202-174558-681-002\\telemetry.csv"),
+                new File("I:\\VAV_PROBE\\session-20261202-211211-076-004\\telemetry.csv"),
+                new File("I:\\VAV_PROBE\\session-20261202-211331-594-006\\telemetry.csv"),
+                new File("I:\\VAV_PROBE\\session-20261202-212050-345-014\\telemetry.csv"),
+                new File("I:\\VAV_PROBE\\session-20261202-212217-305-015\\telemetry.csv")
         };
         for (int ci = 0; ci < parkCsvs.length; ci++) {
             File parkCsv = parkCsvs[ci];
@@ -699,10 +773,10 @@ public final class HostTests {
             } finally {
                 br.close();
             }
-            check(pCal.ratioSamples() >= 50, "real-car parking CSV samples >= 50 (" + parkCsv.getName() + "): " + pCal.ratioSamples());
-            check(pCal.effectiveSteerRatio() >= 13.10 && pCal.effectiveSteerRatio() <= 13.60,
-                    "real-car parking CSV converged cleanly: " + pCal.effectiveSteerRatio());
-            System.out.println("HostTests: real-car parking CSV OnlineSteerCalibrator OK (" + pCal.summary() + ")");
+            check(pCal.ratioSamples() >= 25, "real-car parking CSV samples >= 25 (" + parkCsv.getParentFile().getName() + "): " + pCal.ratioSamples());
+            check(pCal.effectiveSteerRatio() >= 13.10 && pCal.effectiveSteerRatio() <= 13.40,
+                    "real-car parking CSV converged unbiased near 13.3 (" + parkCsv.getParentFile().getName() + "): " + pCal.effectiveSteerRatio());
+            System.out.println("HostTests: real-car parking CSV OnlineSteerCalibrator OK (" + parkCsv.getParentFile().getName() + ": " + pCal.summary() + ")");
         }
 
         // 6) Real-car HSCAN capture replay check (if present on host)
@@ -753,7 +827,7 @@ public final class HostTests {
         double baseV = 4.0;
         double sDeg = -360.0;
         double omTrue = ((-baseV / 3.6) / VavCalibration.WHEELBASE_M) * Math.tan(Math.toRadians(sDeg / 12.2));
-        double dvTrue = -omTrue * VavCalibration.REAR_TRACK_M * 3.6;
+        double dvTrue = -omTrue * VavCalibration.EFFECTIVE_REAR_TRACK_M * 3.6;
 
         OdometryTracker o0 = new OdometryTracker();
         o0.configure(13.3, 0.0, 0.0);
@@ -1280,10 +1354,10 @@ public final class HostTests {
 
     private static void testDashboardModelParity() throws Exception {
         List<DashboardModel.SettingSpec> specs = DashboardModel.ALL_SPECS;
-        check(specs.size() == 23, "DashboardModel exposes all 23 settings: " + specs.size());
+        check(specs.size() == 24, "DashboardModel exposes all 24 settings: " + specs.size());
 
         Map<String, Object> defs = DashboardModel.defaultsMap();
-        check(defs.size() == 23, "defaultsMap size == 23");
+        check(defs.size() == 24, "defaultsMap size == 24");
 
         File settingsFile = new File("vav-probe", "settings.json");
         check(settingsFile.isFile(), "vav-probe/settings.json exists on host");
@@ -1329,12 +1403,119 @@ public final class HostTests {
         check("14.5".equals(DashboardModel.stepChoice(sr, "14.5", 1)), "steer_ratio clamp at max");
         check(DashboardModel.displayLabel(sr, "unknown").equals("unknown"), "unknown falls back cleanly");
 
-        // Verify auto_cal parser
+        DashboardModel.SettingSpec yaw = DashboardModel.findByKey("yaw_offset_deg");
+        check(yaw != null && "-2.0".equals(yaw.defaultStr), "yaw_offset_deg defaults to -2.0");
+        check(DashboardModel.indexOfOption(yaw, "-2.5") >= 0, "yaw_offset_deg includes -2.5 step");
+
+        DashboardModel.SettingSpec pitch = DashboardModel.findByKey("pitch_offset_deg");
+        check(pitch != null && "+2.0".equals(pitch.defaultStr), "pitch_offset_deg defaults to +2.0");
+        check("+2.5".equals(DashboardModel.stepChoice(pitch, "+2.0", 1)), "pitch_offset_deg step +1");
+        check("-2.0".equals(DashboardModel.stepChoice(pitch, "-2.0", -1)), "pitch_offset_deg clamp min");
+        check("+3.0".equals(DashboardModel.stepChoice(pitch, "+3.0", 1)), "pitch_offset_deg clamp max");
+
+        DashboardModel.SettingSpec pSz = DashboardModel.findByKey("preview_size");
+        check(pSz != null && "default".equals(pSz.defaultStr), "preview_size defaults to default");
+
+        // Verify auto_cal parser (v=2)
         String parsed = DashboardModel.parseAutoCalSummary(
-                "v=1\nsteer_ratio=13.4860\nratio_samples=87\nsas_offset_deg=-0.7200\noffset_samples=2979\n");
-        check(parsed.contains("13.49") && parsed.contains("87") && parsed.contains("-0.72"),
+                "v=2\nsteer_ratio=13.2860\nratio_samples=87\nsas_offset_deg=-0.7200\noffset_samples=2979\n");
+        check(parsed.contains("13.29") && parsed.contains("87") && parsed.contains("-0.72"),
                 "parseAutoCalSummary: " + parsed);
         check(DashboardModel.parseAutoCalSummary(null).contains("없음"), "null auto_cal summary");
-        System.out.println("HostTests: DashboardModel parity (23/23 settings) OK");
+        System.out.println("HostTests: DashboardModel parity (24/24 settings) OK");
+    }
+
+    private static void testCanIncompatibilityGuard() {
+        // 1) Exact IKPE2 garbage 0x29 payloads must be rejected
+        CanSignals.Snapshot ik1 = new CanSignals.Snapshot();
+        ik1.gear = 0;
+        ik1.whlFl = 305.969;
+        ik1.whlFr = 0.0;
+        ik1.whlRl = 391.969;
+        ik1.whlRr = 3.281;
+        ik1.sasDeg = 0.0;
+        check(!OdometryTracker.isWheelSamplePlausible(ik1), "IKPE2 0x29 sample #1 rejected");
+
+        CanSignals.Snapshot ik2 = new CanSignals.Snapshot();
+        ik2.gear = 0;
+        ik2.whlRl = 483.812;
+        ik2.whlRr = 3.281;
+        ik2.sasDeg = 0.0;
+        check(!OdometryTracker.isWheelSamplePlausible(ik2), "IKPE2 0x29 sample #2 (rear NaN front) rejected");
+
+        // Valid Niro EV highway & tight low-speed turns must pass
+        CanSignals.Snapshot hwy = new CanSignals.Snapshot();
+        hwy.gear = 5;
+        hwy.whlFl = 110.2;
+        hwy.whlFr = 109.8;
+        hwy.whlRl = 110.0;
+        hwy.whlRr = 109.7;
+        check(OdometryTracker.isWheelSamplePlausible(hwy), "Niro EV 110 kph highway passes");
+
+        CanSignals.Snapshot turn = new CanSignals.Snapshot();
+        turn.gear = 7;
+        turn.whlRl = 4.0;
+        turn.whlRr = 6.5;
+        check(OdometryTracker.isWheelSamplePlausible(turn), "tight low-speed turn (NaN front) passes");
+
+        // 2) Single bad sample does NOT latch canIncompatible, skips integration, subsequent valid resumes
+        OdometryTracker o1 = new OdometryTracker();
+        CanSignals.Snapshot s = new CanSignals.Snapshot();
+        s.gear = 5;
+        s.sasDeg = 0.0;
+        s.whlRl = 3.6;
+        s.whlRr = 3.6;
+        o1.onTelemetry(CanSignals.FN_WHL_SPD11, s, 1000L);
+        o1.onTelemetry(CanSignals.FN_WHL_SPD11, ik1, 1100L);
+        check(!o1.isCanIncompatible(), "single bad sample does not latch canIncompatible");
+        check(o1.invalidWhlCount() == 1 && o1.validWhlCount() == 1, "counts tracked on single bad");
+        o1.onTelemetry(CanSignals.FN_WHL_SPD11, s, 1200L);
+        o1.onTelemetry(CanSignals.FN_WHL_SPD11, s, 1300L);
+        OdometryTracker.Pose p1 = new OdometryTracker.Pose();
+        o1.latest(p1);
+        check(!p1.canIncompatible && p1.x > 0.05 && p1.x < 0.25, "resumes cleanly after single glitch: " + p1.x);
+
+        // 3) 3 consecutive bad samples latch canIncompatible, freeze pose at (0,0,0), propagate in poseAt, protect OnlineSteerCalibrator
+        OdometryTracker o2 = new OdometryTracker();
+        OnlineSteerCalibrator cal = new OnlineSteerCalibrator();
+        for (int i = 0; i < OdometryTracker.CAN_INCOMPAT_THRESHOLD; i++) {
+            CanSignals.Snapshot bad = (i % 2 == 0) ? ik1 : ik2;
+            o2.onTelemetry(CanSignals.FN_WHL_SPD11, bad, 2000L + i * 85L);
+            cal.onTelemetry(CanSignals.FN_WHL_SPD11, bad);
+        }
+        check(o2.isCanIncompatible(), "latches canIncompatible after 3 bad samples");
+        check(cal.ratioSamples() == 0 && cal.offsetSamples() == 0, "OnlineSteerCalibrator ignores implausible WHL");
+
+        OdometryTracker.Pose pMid = new OdometryTracker.Pose();
+        o2.poseAt(2120L, pMid);
+        check(pMid.canIncompatible, "poseAt propagates canIncompatible across interpolated span");
+        checkClose(pMid.x, 0.0, 1e-6, "frozen x == 0");
+        checkClose(pMid.y, 0.0, 1e-6, "frozen y == 0");
+        checkClose(pMid.psi, 0.0, 1e-6, "frozen psi == 0");
+        checkClose(pMid.speedKph, 0.0, 1e-6, "frozen speedKph == 0");
+
+        // 4) Recovery after 3 consecutive valid samples
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s, 3000L);
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s, 3085L);
+        check(o2.isCanIncompatible(), "stays latched until 3rd consecutive valid sample");
+        o2.onTelemetry(CanSignals.FN_WHL_SPD11, s, 3170L);
+        check(!o2.isCanIncompatible(), "clears canIncompatible after 3 consecutive valid samples");
+        System.out.println("HostTests: CAN incompatibility guard OK");
+    }
+
+    private static void testPreviewSizePlatformPolicy() {
+        int[] niroDef = VavCalibration.resolvePreviewSize("default", "tcc897x");
+        check(niroDef != null && niroDef[0] == 720 && niroDef[1] == 480, "tcc897x default -> 720x480");
+        check(VavCalibration.resolvePreviewSize("default", "tcc803x") == null, "tcc803x default -> null (HAL native)");
+        check(VavCalibration.resolvePreviewSize(null, "") == null, "empty platform default -> null");
+        int[] ov1 = VavCalibration.resolvePreviewSize("1280x720", "tcc897x");
+        check(ov1 != null && ov1[0] == 1280 && ov1[1] == 720, "explicit 1280x720 overrides tcc897x");
+        int[] ov2 = VavCalibration.resolvePreviewSize("720x480", "tcc803x");
+        check(ov2 != null && ov2[0] == 720 && ov2[1] == 480, "explicit 720x480 overrides tcc803x");
+        int[] ov3 = VavCalibration.resolvePreviewSize("640x480", "tcc897x");
+        check(ov3 != null && ov3[0] == 640 && ov3[1] == 480, "explicit 640x480");
+        int[] ov4 = VavCalibration.resolvePreviewSize("800x480", "tcc803x");
+        check(ov4 != null && ov4[0] == 800 && ov4[1] == 480, "explicit 800x480");
+        System.out.println("HostTests: preview_size platform policy OK");
     }
 }

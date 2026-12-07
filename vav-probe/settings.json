@@ -36,13 +36,13 @@
     {
       "key": "preview_size",
       "type": "choice",
-      "default": "720x480",
+      "default": "default",
       "title": "Camera resolution",
       "options": [
-        { "value": "720x480", "title": "720x480 (Native NTSC, Recommended)" },
+        { "value": "default", "title": "Auto (tcc897x: 720x480 / HD: Camera Native)" },
+        { "value": "720x480", "title": "720x480 (NTSC)" },
         { "value": "640x480", "title": "640x480 (VGA)" },
-        { "value": "1280x720", "title": "1280x720 (HD)" },
-        { "value": "default", "title": "Camera Default" }
+        { "value": "1280x720", "title": "1280x720 (HD)" }
       ]
     },
     {
@@ -94,17 +94,38 @@
     {
       "key": "yaw_offset_deg",
       "type": "choice",
-      "default": "0.0",
+      "default": "-2.0",
       "title": "Rear camera yaw mounting trim (degrees)",
       "options": [
         { "value": "-3.0", "title": "-3.0 deg" },
-        { "value": "-2.0", "title": "-2.0 deg" },
+        { "value": "-2.5", "title": "-2.5 deg" },
+        { "value": "-2.0", "title": "-2.0 deg (Default)" },
+        { "value": "-1.5", "title": "-1.5 deg" },
         { "value": "-1.0", "title": "-1.0 deg" },
         { "value": "-0.5", "title": "-0.5 deg" },
-        { "value": "0.0", "title": "0.0 deg (Default)" },
+        { "value": "0.0", "title": "0.0 deg" },
         { "value": "+0.5", "title": "+0.5 deg" },
         { "value": "+1.0", "title": "+1.0 deg" },
         { "value": "+2.0", "title": "+2.0 deg" },
+        { "value": "+3.0", "title": "+3.0 deg" }
+      ]
+    },
+    {
+      "key": "pitch_offset_deg",
+      "type": "choice",
+      "default": "+2.0",
+      "title": "Rear camera pitch mounting trim (degrees)",
+      "options": [
+        { "value": "-2.0", "title": "-2.0 deg" },
+        { "value": "-1.5", "title": "-1.5 deg" },
+        { "value": "-1.0", "title": "-1.0 deg" },
+        { "value": "-0.5", "title": "-0.5 deg" },
+        { "value": "0.0", "title": "0.0 deg" },
+        { "value": "+0.5", "title": "+0.5 deg" },
+        { "value": "+1.0", "title": "+1.0 deg" },
+        { "value": "+1.5", "title": "+1.5 deg" },
+        { "value": "+2.0", "title": "+2.0 deg (Default)" },
+        { "value": "+2.5", "title": "+2.5 deg" },
         { "value": "+3.0", "title": "+3.0 deg" }
       ]
     },
@@ -136,7 +157,7 @@
       "key": "cold_boot_prewarm",
       "type": "toggle",
       "default": true,
-      "title": "Pre-warm Camera(0) & RearCamera HAL immediately after earlycamera handover"
+      "title": "Early CameraService handover & Camera(0) pre-warm right after boot"
     },
     {
       "key": "show_ready_notice",

@@ -134,24 +134,13 @@ public final class StdCameraBridge {
     }
 
     private static void applyPreferredSize(Camera.Parameters p, String pref, Camera cam, ProbeSession sess) {
-        if (pref == null || "default".equals(pref)) {
+        int[] req = VavCalibration.resolvePreviewSize(pref, SystemInspector.boardPlatform());
+        if (req == null) {
+            sess.addEvent("std_cam_size_native_default");
             return;
         }
-        int reqW;
-        int reqH;
-        if ("1280x720".equals(pref)) {
-            reqW = 1280;
-            reqH = 720;
-        } else if ("800x480".equals(pref)) {
-            reqW = 800;
-            reqH = 480;
-        } else if ("640x480".equals(pref)) {
-            reqW = 640;
-            reqH = 480;
-        } else {
-            reqW = 720;
-            reqH = 480;
-        }
+        int reqW = req[0];
+        int reqH = req[1];
         try {
             List<Camera.Size> sizes = p.getSupportedPreviewSizes();
             boolean supported = false;

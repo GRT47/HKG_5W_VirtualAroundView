@@ -4,6 +4,24 @@
 
 # 버전별 변경 이력
 
+## v0.5.14 — 피치·요·4륜 아커만 보정 · 롤링 변속 고스팅 완화 · 타 차종 CAN/`tcc803x` 안전장치
+
+- **`system_server` 무접촉 조기 `CameraService` 기동 및 핸드오버 폴링 (`RearCameraHooks` + `SystemInspector`)**:
+  - `system_server` 훅 없이 `rearcamera` 프로세스 내부에서 `sys.boot_completed=1` 및 `IPgsService` 등록 확인 시 `CameraService` 조기 기동을 최대 `2`회 시도하고, `500 ms` 간격 핸드오버 폴링(최대 `140`회)과 `up=<uptimeMs>` 부팅 타임라인 로그를 기록합니다.
+- **4륜 아커만 정확해 · `auto_cal.txt` `v=2` 마이그레이션 (`VavCalibration` + `OnlineSteerCalibrator` + `OdometryTracker`)**:
+  - 전/후륜 속도비 기반 4륜 아커만 정확해(`solveAckermannSteerDeg`, 유효 후륜 윤거 `EFFECTIVE_REAR_TRACK_M = 1.515`)를 도입하고, `auto_cal.txt` `v=1 → v=2` 마이그레이션 시 편향된 기존 조향비를 초기화(조향 영점 `sas_offset_deg`는 유지)합니다.
+  - 브레이킹 직전 저속(`1.50 kph` 게이트) 왜곡 배제 및 Huber 클램프 EMA(`RATIO_ALPHA_FLOOR = 0.005`)로 실차 `sr=13.27` 수렴을 확인했습니다.
+- **카메라 피치/요 트림 확장 및 기본값 교정 (`VavMesh` + `VavGlRenderer` + `DashboardModel`)**:
+  - 동적 피치 트림(`pitch_offset_deg`: `-2.0° ~ +3.0°`, 기본 `+2.0°`)을 추가하고 요 트림 기본값을 `-2.0°`(`-2.5°`/`-1.5°` 단계 추가, 대시보드 `24`개 전체 설정 동기화)로 교정해 실차 사다리꼴 왜곡을 해소(`2.47 m → 2.48 m → 2.50 m`)했습니다.
+- **`R ↔ D` 롤링 변속 이중선(고스팅) 완화 (`OdometryTracker` + `VavGlRenderer`)**:
+  - 방향 전환 불확실 구간(`directionUncertain`)과 반전 완료 직후 `2`프레임 동안 월드 FBO 퓨징을 일시 정지하고, 반전 시 색상은 보존한 채 `GL_DEPTH_BUFFER_BIT`만 초기화하며 `FUSE_MAX_ALPHA = 0.98`, `DEPTH_DECAY_PER_M = 0.065`를 적용해 잔상 겹침을 억제합니다.
+- **타 차종(`IKPE2` / `tcc803x`) 안전장치 및 호환성 강화 (`OdometryTracker` + `VavGlRenderer` + `ProbeSession` + `SystemInspector` + `RearCameraHooks`)**:
+  - `WHL_SPD11` 물리 타당성 검증기(`isWheelSamplePlausible()`, `0~260 km/h` 및 좌우·전후륜 비대칭 체크)를 추가해 연속 `3`회(`CAN_INCOMPAT_THRESHOLD`) 이상 이상치 감지 시 오도메트리·자동 학습·`gear-R preopen`·월드 FBO 퓨징을 즉시 정지하고 HUD에 황색 경고(`CAN UNSUPPORTED (WHL ERR)`)를 표시합니다.
+  - `preview_size` 기본값을 `default`로 변경해 `tcc897x`(니로 EV)는 `720x480`을 유지하고, `tcc803x` 등 HD 카메라 플랫폼은 HAL 네이티브 기본값(`1280x720`)을 보존합니다.
+  - `tcc803x` 펌웨어에서 발생하던 `RearCamera$Size.width` · `RearCamera.getNumberOfCameras()` · `RearCamera.setPreviewTexture()` `IllegalAccessError`를 리플렉션/`flatten()` 폴백으로 해결했습니다 (`HostTests` **8,175 checks** 통과).
+
+---
+
 ## v0.5.12 — `earlycamera` 핸드오버 보호 게이트 · Mali `BufferQueue` 데드락 해소 · 차량 설정 대시보드 앱
 
 - **콜드부팅 `IPgsService` 핸드오버 보호 및 핸드오버 직후 `Camera(0)` 1회 예열 (`SystemInspector` + `RearCameraHooks` + `sync-probe.sh`)**:

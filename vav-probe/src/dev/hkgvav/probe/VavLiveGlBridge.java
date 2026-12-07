@@ -628,20 +628,12 @@ public final class VavLiveGlBridge {
                                               ProbeSession.Config cfg,
                                               ProbeSession sess) {
         boolean changed = false;
-        String prefSize = cfg.previewSize;
-        if (prefSize != null && !"default".equals(prefSize)) {
-            int reqW = 720;
-            int reqH = 480;
-            if ("1280x720".equals(prefSize)) {
-                reqW = 1280;
-                reqH = 720;
-            } else if ("640x480".equals(prefSize)) {
-                reqW = 640;
-                reqH = 480;
-            } else if ("800x480".equals(prefSize)) {
-                reqW = 800;
-                reqH = 480;
-            }
+        int[] req = VavCalibration.resolvePreviewSize(cfg.previewSize, SystemInspector.boardPlatform());
+        if (req == null) {
+            sess.addEvent("vav_size_native_default");
+        } else {
+            int reqW = req[0];
+            int reqH = req[1];
             try {
                 Camera.Size cur = p.getPreviewSize();
                 if (cur == null || cur.width != reqW || cur.height != reqH) {

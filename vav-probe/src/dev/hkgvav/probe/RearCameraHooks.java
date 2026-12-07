@@ -1,6 +1,8 @@
 package dev.hkgvav.probe;
 
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
@@ -41,10 +43,13 @@ public final class RearCameraHooks {
     private static volatile long lastAutoCalSaveMs = 0L;
     private static final long GEAR_R_OVERLAY_DEBOUNCE_MS = 150L;
     private static final long PREOPEN_HSCAN_GUARD_MS = 3500L;
-    private static final long COLD_BOOT_PREWARM_DELAY_MS = 1200L;
+    private static final long COLD_BOOT_PREWARM_DELAY_MS = 500L;
     private static final long POST_HANDOVER_PREWARM_DELAY_MS = 150L;
-    private static final long HANDOVER_POLL_INTERVAL_MS = 2000L;
-    private static final int MAX_HANDOVER_POLL_ATTEMPTS = 20;
+    private static final long HANDOVER_POLL_INTERVAL_MS = 500L;
+    private static final int MAX_HANDOVER_POLL_ATTEMPTS = 140;
+    private static final long EARLY_CAM_SVC_RETRY_MS = 3000L;
+    private static final int MAX_EARLY_CAM_SVC_ATTEMPTS = 2;
+    private static final String CAMERA_SERVICE_CLASS = "com.hkmc.system.app.rearcamera.services.CameraService";
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final ExecutorService FLAG_EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
@@ -95,6 +100,10 @@ public final class RearCameraHooks {
     private static volatile boolean postHandoverPrewarmScheduled;
     private static volatile boolean cam0Prewarmed;
     private static volatile boolean readyNoticeShown;
+    private static volatile boolean cameraServiceCreated;
+    private static volatile int earlyCamSvcAttempts;
+    private static volatile long lastEarlyCamSvcMs;
+    private static volatile boolean bootCompletedLogged;
 
     private static volatile int lastStockW = 1140;
     private static volatile int lastStockH = 720;
@@ -103,6 +112,7 @@ public final class RearCameraHooks {
 
     private static volatile ProbeSession activeSession;
     private static volatile HscanTelemetry sharedHscan;
+    private static volatile int bgInvalidWhlStreak;
     private static volatile long lastGearRMs = -1L;
     private static volatile long pendingOpenInMs = -1L;
     private static volatile long pendingOpenOutMs = -1L;
@@ -123,8 +133,10 @@ public final class RearCameraHooks {
         BootLogger.installCrashFlushHandler();
         syncFileLogging(mod);
         setCameraActiveFlag(false);
-        logBoot("RearCameraHooks.install v0.5.12 in " + app.packageName + " (" + app.processName
-                + ") handover=" + SystemInspector.queryHandoverCompleted(app.context));
+        logBoot("RearCameraHooks.install v0.5.14 in " + app.packageName + " (" + app.processName
+                + ") up=" + SystemClock.uptimeMillis()
+                + " boot=" + SystemInspector.getProp("sys.boot_completed")
+                + " handover=" + SystemInspector.queryHandoverCompleted(app.context));
 
         if (sharedHscan == null) {
             FLAG_EXECUTOR.execute(new Runnable() {
@@ -138,6 +150,10 @@ public final class RearCameraHooks {
             BG_CAL_SIGNALS.setSink(new CanSignals.TelemetrySink() {
                 @Override
                 public void onRelevantRecord(int fn, CanSignals.Snapshot snap, long tMs) {
+                    if (fn == CanSignals.FN_WHL_SPD11) {
+                        bgInvalidWhlStreak = OdometryTracker.isWheelSamplePlausible(snap)
+                                ? 0 : (bgInvalidWhlStreak + 1);
+                    }
                     AUTO_CAL.onTelemetry(fn, snap);
                     if (AUTO_CAL.isDirty() && activeSession == null && (tMs - lastAutoCalSaveMs) >= 60_000L) {
                         lastAutoCalSaveMs = tMs;
@@ -183,6 +199,7 @@ public final class RearCameraHooks {
         hookStartPreview(rcCls);
         hookStopAndRelease(rcCls);
         hookHandover(rcCls);
+        hookCameraService(app.classLoader);
         scheduleColdBootPrewarm();
     }
 
@@ -386,23 +403,29 @@ public final class RearCameraHooks {
     private static void recordStockParams(RearCamera.Parameters p) {
         if (p == null) return;
         cachedStockParams = p;
-        RearCamera.Size sz = null;
-        RearCamera.Size ov = null;
+        int[] sz = null;
+        int[] ov = null;
+        String flat = null;
         int fmt = -1;
-        try { sz = p.getPreviewSize(); } catch (Throwable ignored) {}
-        try { ov = p.getPreviewOverlay(); } catch (Throwable ignored) {}
-        try { fmt = p.getPreviewFormat(); } catch (Throwable ignored) {}
-        if (sz != null && sz.width > 0 && sz.height > 0) {
-            lastStockW = sz.width;
-            lastStockH = sz.height;
+        try { sz = SystemInspector.readSizeFields(p.getPreviewSize()); } catch (Throwable ignored) {}
+        try { ov = SystemInspector.readSizeFields(p.getPreviewOverlay()); } catch (Throwable ignored) {}
+        if (sz == null || ov == null) {
+            try { flat = p.flatten(); } catch (Throwable ignored) {}
+            if (sz == null) sz = SystemInspector.parseFlattenSize(flat, "preview-size");
+            if (ov == null) ov = SystemInspector.parseFlattenSize(flat, "preview-overlay");
         }
-        if (ov != null && ov.width >= 0 && ov.height >= 0) {
-            lastOverlayX = ov.width;
-            lastOverlayY = ov.height;
+        try { fmt = p.getPreviewFormat(); } catch (Throwable ignored) {}
+        if (sz != null && sz[0] > 0 && sz[1] > 0) {
+            lastStockW = sz[0];
+            lastStockH = sz[1];
+        }
+        if (ov != null && ov[0] >= 0 && ov[1] >= 0) {
+            lastOverlayX = ov[0];
+            lastOverlayY = ov[1];
         }
         String msg = String.format(Locale.US, "setParameters %dx%d ov=%dx%d fmt=%d",
-                sz != null ? sz.width : -1, sz != null ? sz.height : -1,
-                ov != null ? ov.width : -1, ov != null ? ov.height : -1, fmt);
+                sz != null ? sz[0] : -1, sz != null ? sz[1] : -1,
+                ov != null ? ov[0] : -1, ov != null ? ov[1] : -1, fmt);
         logBoot(msg);
         ProbeSession s = activeSession;
         if (s != null) s.addEvent(msg);
@@ -597,7 +620,8 @@ public final class RearCameraHooks {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
                 cmControlDisabled = true;
                 handoverConfirmed = true;
-                logBoot("RearCamera.disableCMControl() -> " + param.getResult() + " (earlycamera unloaded)");
+                logBoot("RearCamera.disableCMControl() up=" + SystemClock.uptimeMillis()
+                        + " -> " + param.getResult() + " (earlycamera unloaded)");
                 if (isColdBootPrewarmEnabled()) {
                     schedulePostHandoverPrewarm();
                 } else {
@@ -607,20 +631,36 @@ public final class RearCameraHooks {
         });
     }
 
+    private static void hookCameraService(ClassLoader cl) {
+        if (cl == null) {
+            return;
+        }
+        try {
+            Class<?> svcCls = Hooks.findClass(CAMERA_SERVICE_CLASS, cl);
+            tryHook(svcCls, "onCreate", new MethodHook() {
+                @Override
+                protected void beforeHookedMethod(Param param) {
+                    cameraServiceCreated = true;
+                    logBoot("CameraService.onCreate() up=" + SystemClock.uptimeMillis()
+                            + " earlyTriggered=" + (earlyCamSvcAttempts > 0)
+                            + " handover=" + isEarlyCameraHandoverCompleted());
+                }
+            });
+        } catch (Throwable t) {
+            logBoot("hookCameraService skipped: " + t);
+        }
+    }
+
     private static int[] resolveCaptureSize(ProbeSession.Config cfg, boolean liveMode) {
+        if (liveMode) {
+            int[] resolved = VavCalibration.resolvePreviewSize(cfg.previewSize, SystemInspector.boardPlatform());
+            if (resolved != null) {
+                return resolved;
+            }
+            return new int[] { 1280, 720 };
+        }
         int w = lastStockW > 0 ? lastStockW : 1140;
         int h = lastStockH > 0 ? lastStockH : 720;
-        if (liveMode) {
-            if ("1280x720".equals(cfg.previewSize)) {
-                w = 1280; h = 720;
-            } else if ("640x480".equals(cfg.previewSize)) {
-                w = 640; h = 480;
-            } else if ("800x480".equals(cfg.previewSize)) {
-                w = 800; h = 480;
-            } else {
-                w = 720; h = 480;
-            }
-        }
         return new int[] { w, h };
     }
 
@@ -659,7 +699,7 @@ public final class RearCameraHooks {
             return;
         }
         readyNoticeShown = true;
-        logBoot("readyBanner shown (" + reason + ")");
+        logBoot("readyBanner shown (" + reason + ") up=" + SystemClock.uptimeMillis());
         ReadyBanner.show(ctx, "어라운드뷰 준비 완료", ReadyBanner.DEFAULT_DURATION_MS);
     }
 
@@ -717,6 +757,43 @@ public final class RearCameraHooks {
         }, POST_HANDOVER_PREWARM_DELAY_MS);
     }
 
+    private static void maybeEarlyStartCameraService() {
+        if (cameraServiceCreated || !isColdBootPrewarmEnabled()
+                || activeSession != null || isCurrentlyInReverse()
+                || isEarlyCameraHandoverCompleted()) {
+            return;
+        }
+        if (!"1".equals(SystemInspector.getProp("sys.boot_completed"))) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        boolean pgsReg = SystemInspector.isPgsServiceRegistered();
+        if (!bootCompletedLogged) {
+            bootCompletedLogged = true;
+            logBoot("sys.boot_completed=1 detected up=" + now + " pgs=" + pgsReg + " camSvc=" + cameraServiceCreated);
+        }
+        if (!pgsReg || earlyCamSvcAttempts >= MAX_EARLY_CAM_SVC_ATTEMPTS) {
+            return;
+        }
+        if (lastEarlyCamSvcMs > 0L && (now - lastEarlyCamSvcMs) < EARLY_CAM_SVC_RETRY_MS) {
+            return;
+        }
+        Context ctx = loadedApp != null ? loadedApp.context : null;
+        if (ctx == null) {
+            return;
+        }
+        try {
+            earlyCamSvcAttempts++;
+            lastEarlyCamSvcMs = now;
+            Intent svc = new Intent();
+            svc.setClassName(ctx.getPackageName(), CAMERA_SERVICE_CLASS);
+            ComponentName cn = ctx.startService(svc);
+            logBoot("earlyStartCameraService #" + earlyCamSvcAttempts + " up=" + now + " -> " + cn);
+        } catch (Throwable t) {
+            logBoot("earlyStartCameraService #" + earlyCamSvcAttempts + " err up=" + now + ": " + t);
+        }
+    }
+
     private static void runColdBootPrewarm() {
         if (coldPrewarmAttempted) return;
         boolean wantPrewarm = isColdBootPrewarmEnabled();
@@ -728,10 +805,11 @@ public final class RearCameraHooks {
         if (activeSession != null) return;
 
         if (!isEarlyCameraHandoverCompleted()) {
+            maybeEarlyStartCameraService();
             if (!cmControlDisabled && !cam0Prewarmed && handoverPollAttempts < MAX_HANDOVER_POLL_ATTEMPTS) {
                 handoverPollAttempts++;
                 if (handoverPollAttempts == 1) {
-                    logBoot("coldBoot prewarm deferred (handover incomplete)");
+                    logBoot("coldBoot prewarm deferred (handover incomplete) up=" + SystemClock.uptimeMillis());
                 }
                 scheduleColdBootPrewarmAfter(HANDOVER_POLL_INTERVAL_MS);
             }
@@ -814,7 +892,8 @@ public final class RearCameraHooks {
                             cam0.getParameters();
                             cam0Prewarmed = true;
                             long cam0Ms = SystemClock.uptimeMillis() - tCam0;
-                            logBoot(tag + " prewarm ok (rc=" + rcMs + "ms cam0=" + cam0Ms + "ms, cmDis=" + cmControlDisabled + ")");
+                            logBoot(tag + " prewarm ok (rc=" + rcMs + "ms cam0=" + cam0Ms + "ms, cmDis="
+                                    + cmControlDisabled + ", up=" + SystemClock.uptimeMillis() + ")");
                         }
                     } catch (Throwable t) {
                         logBoot(tag + " cam0 prewarm err: " + t);
@@ -824,7 +903,7 @@ public final class RearCameraHooks {
                         }
                     }
                 } else if (rcOk) {
-                    logBoot(tag + " prewarm ok (rc=" + rcMs + "ms, hw_cache)");
+                    logBoot(tag + " prewarm ok (rc=" + rcMs + "ms, hw_cache, up=" + SystemClock.uptimeMillis() + ")");
                 }
             }
         }, 45L);
@@ -850,13 +929,13 @@ public final class RearCameraHooks {
             RearCamera.Parameters params = pCtor.newInstance(shell);
             params.setPreviewSize(lastStockW, lastStockH);
             params.setPreviewOverlay(lastOverlayX, lastOverlayY);
-            RearCamera.Size chk = params.getPreviewSize();
-            if (chk == null || chk.width <= 0) {
+            int[] chk = SystemInspector.readSizeFields(params.getPreviewSize());
+            if (chk == null || chk[0] <= 0) {
                 return false;
             }
             cachedShellRearCam = shell;
             cachedStockParams = params;
-            logBoot("coldBoot reflection shell ready (" + reason + ") " + chk.width + "x" + chk.height);
+            logBoot("coldBoot reflection shell ready (" + reason + ") " + chk[0] + "x" + chk[1]);
             return true;
         } catch (Throwable t) {
             logBoot("coldBoot reflection shell skipped (" + reason + "): " + t);
@@ -865,6 +944,9 @@ public final class RearCameraHooks {
     }
 
     private static void scheduleGearRPreOpen(final long gearRMs) {
+        if (bgInvalidWhlStreak >= OdometryTracker.CAN_INCOMPAT_THRESHOLD) {
+            return;
+        }
         if (!isEarlyCameraHandoverCompleted()) {
             return;
         }
@@ -1180,7 +1262,7 @@ public final class RearCameraHooks {
                             IN_INTERNAL.set(Boolean.TRUE);
                             try {
                                 applyRearCameraPreviewSize(c, cfg.previewSize, sess);
-                                c.setPreviewTexture(st);
+                                invokeRearCameraSetPreviewTexture(c, st);
                                 c.startPreview();
                             } finally {
                                 IN_INTERNAL.set(Boolean.FALSE);
@@ -1236,23 +1318,37 @@ public final class RearCameraHooks {
         return true;
     }
 
-    private static void applyRearCameraPreviewSize(RearCamera c, String pref, ProbeSession sess) {
-        if (c == null || pref == null || "default".equals(pref)) return;
-        int rw;
-        int rh;
-        if ("1280x720".equals(pref)) {
-            rw = 1280;
-            rh = 720;
-        } else if ("800x480".equals(pref)) {
-            rw = 800;
-            rh = 480;
-        } else if ("640x480".equals(pref)) {
-            rw = 640;
-            rh = 480;
-        } else {
-            rw = 720;
-            rh = 480;
+    private static void invokeRearCameraSetPreviewTexture(RearCamera c, SurfaceTexture st) throws Throwable {
+        try {
+            c.setPreviewTexture(st);
+        } catch (IllegalAccessError directErr) {
+            try {
+                Method m = c.getClass().getDeclaredMethod("setPreviewTexture", SurfaceTexture.class);
+                m.setAccessible(true);
+                m.invoke(c, st);
+            } catch (NoSuchMethodException e2) {
+                Method m = c.getClass().getDeclaredMethod("setPreviewTexture", RearCamera.class, SurfaceTexture.class);
+                m.setAccessible(true);
+                m.invoke(null, c, st);
+            }
+        } catch (NoSuchMethodError directErr) {
+            try {
+                Method m = c.getClass().getDeclaredMethod("setPreviewTexture", SurfaceTexture.class);
+                m.setAccessible(true);
+                m.invoke(c, st);
+            } catch (NoSuchMethodException e2) {
+                Method m = c.getClass().getDeclaredMethod("setPreviewTexture", RearCamera.class, SurfaceTexture.class);
+                m.setAccessible(true);
+                m.invoke(null, c, st);
+            }
         }
+    }
+
+    private static void applyRearCameraPreviewSize(RearCamera c, String pref, ProbeSession sess) {
+        int[] req = VavCalibration.resolvePreviewSize(pref, SystemInspector.boardPlatform());
+        if (c == null || req == null) return;
+        int rw = req[0];
+        int rh = req[1];
         try {
             RearCamera.Parameters p = c.getParameters();
             if (p != null) {
@@ -1419,7 +1515,7 @@ public final class RearCameraHooks {
     private static ProbeSession.Config readConfig(ModContext mod) {
         ProbeSession.Config cfg = new ProbeSession.Config();
         cfg.captureMode = mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE);
-        cfg.previewSize = mod.settingString("preview_size", "720x480");
+        cfg.previewSize = mod.settingString("preview_size", "default");
         cfg.layoutMode = mod.settingString("layout_mode", "split_1140_640");
         cfg.overlayLayer = mod.settingString("overlay_layer", "rear_camera");
         cfg.cameraLatencyMs = parseIntSafe(mod.settingString("camera_latency_ms", "60"), 60);
@@ -1437,8 +1533,10 @@ public final class RearCameraHooks {
         cfg.effectiveSasOffsetDeg = cfg.sasZeroCal ? AUTO_CAL.effectiveSasOffsetDeg() : 0.0;
         int wPct = parseIntSafe(mod.settingString("wheel_diff_weight", "45"), 45);
         cfg.wheelDiffWeightPct = Math.max(0, Math.min(85, wPct));
-        double yOff = parseDoubleSafe(mod.settingString("yaw_offset_deg", "0.0"), 0.0);
+        double yOff = parseDoubleSafe(mod.settingString("yaw_offset_deg", "-2.0"), VavCalibration.DEFAULT_YAW_OFFSET_DEG);
         cfg.yawOffsetDeg = Math.max(-5.0, Math.min(5.0, yOff));
+        double pOff = parseDoubleSafe(mod.settingString("pitch_offset_deg", "+2.0"), VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
+        cfg.pitchOffsetDeg = Math.max(-4.0, Math.min(4.0, pOff));
         cfg.previewFormat = mod.settingString("preview_format", "default");
         cfg.liveRearWedge = mod.settingBoolean("live_rear_wedge", true);
         cfg.showHudBadge = mod.settingBoolean("show_hud_badge", true);

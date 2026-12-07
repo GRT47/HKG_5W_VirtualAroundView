@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Locale;
@@ -19,7 +20,83 @@ import java.util.Locale;
  * Collects one-shot system, sensor, PGS, RearCamera, and standard Camera diagnostic info safely.
  */
 public final class SystemInspector {
+    private static volatile String cachedBoardPlatform;
+
     private SystemInspector() {
+    }
+
+    public static String boardPlatform() {
+        String cached = cachedBoardPlatform;
+        if (cached != null) {
+            return cached;
+        }
+        String plat = getProp("ro.board.platform");
+        if (plat == null || plat.trim().isEmpty()) {
+            plat = Build.HARDWARE;
+        }
+        cached = (plat == null) ? "" : plat.trim();
+        cachedBoardPlatform = cached;
+        return cached;
+    }
+
+    public static int[] readSizeFields(Object sizeObj) {
+        if (sizeObj == null) {
+            return null;
+        }
+        try {
+            Class<?> c = sizeObj.getClass();
+            Field wf = c.getDeclaredField("width");
+            Field hf = c.getDeclaredField("height");
+            wf.setAccessible(true);
+            hf.setAccessible(true);
+            return new int[] { wf.getInt(sizeObj), hf.getInt(sizeObj) };
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static int[] parseFlattenSize(String flatten, String key) {
+        if (flatten == null || key == null) {
+            return null;
+        }
+        String prefix = key + "=";
+        String[] parts = flatten.split(";");
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i].trim();
+            if (!part.startsWith(prefix)) {
+                continue;
+            }
+            String val = part.substring(prefix.length()).trim();
+            int sep = val.indexOf('x');
+            if (sep <= 0) {
+                sep = val.indexOf(',');
+            }
+            if (sep <= 0 || sep >= val.length() - 1) {
+                return null;
+            }
+            try {
+                int w = Integer.parseInt(val.substring(0, sep).trim());
+                int h = Integer.parseInt(val.substring(sep + 1).trim());
+                return new int[] { w, h };
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static String safeRearCameraCount() {
+        try {
+            return String.valueOf(RearCamera.getNumberOfCameras());
+        } catch (Throwable directErr) {
+            try {
+                Method m = RearCamera.class.getDeclaredMethod("getNumberOfCameras");
+                m.setAccessible(true);
+                return String.valueOf(m.invoke(null));
+            } catch (Throwable ignored) {
+                return "unsupported(" + directErr.getClass().getSimpleName() + ")";
+            }
+        }
     }
 
     public static String collect(Context ctx, RearCamera cam) {
@@ -94,11 +171,7 @@ public final class SystemInspector {
         }
 
         sb.append("\n=== RearCamera Static & Parameters ===\n");
-        try {
-            sb.append("getNumberOfCameras=").append(RearCamera.getNumberOfCameras()).append('\n');
-        } catch (Throwable t) {
-            sb.append("getNumberOfCameras err=").append(t).append('\n');
-        }
+        sb.append("getNumberOfCameras=").append(safeRearCameraCount()).append('\n');
         try {
             sb.append("getCameraType=").append(RearCamera.getCameraType()).append('\n');
         } catch (Throwable t) {
@@ -128,8 +201,12 @@ public final class SystemInspector {
             })).append('\n');
             sb.append("previewSize=").append(safeStr(new Getter() {
                 @Override public String get() {
-                    RearCamera.Size sz = p.getPreviewSize();
-                    return sz == null ? "null" : (sz.width + "x" + sz.height);
+                    int[] sz = null;
+                    try { sz = readSizeFields(p.getPreviewSize()); } catch (Throwable ignored) {}
+                    if (sz == null) {
+                        try { sz = parseFlattenSize(p.flatten(), "preview-size"); } catch (Throwable ignored) {}
+                    }
+                    return sz == null ? "null" : (sz[0] + "x" + sz[1]);
                 }
             })).append('\n');
             sb.append("previewFormat=").append(safeStr(new Getter() {
@@ -147,8 +224,12 @@ public final class SystemInspector {
             })).append('\n');
             sb.append("overlay=").append(safeStr(new Getter() {
                 @Override public String get() {
-                    RearCamera.Size ov = p.getPreviewOverlay();
-                    return ov == null ? "null" : (ov.width + "x" + ov.height);
+                    int[] ov = null;
+                    try { ov = readSizeFields(p.getPreviewOverlay()); } catch (Throwable ignored) {}
+                    if (ov == null) {
+                        try { ov = parseFlattenSize(p.flatten(), "preview-overlay"); } catch (Throwable ignored) {}
+                    }
+                    return ov == null ? "null" : (ov[0] + "x" + ov[1]);
                 }
             })).append('\n');
             sb.append("hFov=").append(safeStr(new Getter() {
@@ -378,6 +459,16 @@ public final class SystemInspector {
             return String.valueOf(get.invoke(null, key, ""));
         } catch (Throwable t) {
             return "";
+        }
+    }
+
+    public static boolean isPgsServiceRegistered() {
+        try {
+            Class<?> smCls = Class.forName("android.os.ServiceManager");
+            Method getSvc = smCls.getMethod("getService", String.class);
+            return getSvc.invoke(null, "com.hkmc.micom.pgs") != null;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

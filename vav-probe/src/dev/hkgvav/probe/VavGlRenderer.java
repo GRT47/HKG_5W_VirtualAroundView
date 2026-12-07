@@ -48,6 +48,8 @@ public final class VavGlRenderer {
     private static final int TITLE_BMP_W = 248;
     private static final int TITLE_BMP_H = 34;
     private static final long MIN_FUSE_INTERVAL_MS = 60L;
+    private static final double DEPTH_DECAY_PER_M = 0.065;
+    private static final int POST_REVERSAL_SKIP_FRAMES = 2;
 
     private static final Object ASSET_LOCK = new Object();
     private static boolean assetsReady;
@@ -347,6 +349,7 @@ public final class VavGlRenderer {
     private final float[] cornerYv = new float[4];
 
     private VavMesh mesh;
+    private int uploadedPitchKey = Integer.MIN_VALUE;
     private FloatBuffer fullQuadBuf;
     private FloatBuffer spriteQuadBuf;
     private FloatBuffer shadowQuadBuf;
@@ -399,6 +402,7 @@ public final class VavGlRenderer {
     private Paint hudBgPaint;
     private Paint hudTextPaint;
     private String lastHudText = "";
+    private boolean lastHudWarn;
     private long lastHudUploadMs;
 
     private int viewW = 1780;
@@ -421,6 +425,10 @@ public final class VavGlRenderer {
     private double lastFusedY;
     private double lastFusedPsi;
     private double depthRefDistM;
+    private int lastObservedRevCount;
+    private int postReversalSkipFrames;
+    private boolean pendingDepthClearOnReversal;
+    private boolean clearedForCanIncompat;
 
     private long frameCount;
     private int fusedKeyframes;
@@ -515,6 +523,10 @@ public final class VavGlRenderer {
         this.lastFusedY = 0.0;
         this.lastFusedPsi = 0.0;
         this.depthRefDistM = 0.0;
+        this.lastObservedRevCount = 0;
+        this.postReversalSkipFrames = 0;
+        this.pendingDepthClearOnReversal = false;
+        this.clearedForCanIncompat = false;
         this.frameCount = 0L;
         this.fusedKeyframes = 0;
         this.fpsWindowStartMs = SystemClock.uptimeMillis();
@@ -523,6 +535,7 @@ public final class VavGlRenderer {
         this.sanityChecked = false;
         this.texMatLogged = false;
         this.lastHudText = "";
+        this.lastHudWarn = false;
         this.lastHudUploadMs = 0L;
         this.pacer.reset();
         Matrix.setIdentityM(this.texMat, 0);
@@ -553,6 +566,8 @@ public final class VavGlRenderer {
         this.texHudId = 0;
         this.resetPending = true;
         this.hasLatchedFrame = false;
+        this.uploadedPitchKey = Integer.MIN_VALUE;
+        this.pendingDepthClearOnReversal = false;
     }
 
     public void notifySurfaceTextureReady(SurfaceTexture st) {
@@ -574,22 +589,39 @@ public final class VavGlRenderer {
         if (height > 0) viewH = height;
     }
 
-    public void initGlResourcesOnGlThread(Context appCtx, ProbeSession sess) {
-        Context effectiveCtx = (appCtx != null) ? appCtx : this.ctx;
-        mesh = VavMesh.get();
+    private void ensureMeshForPitch(double pitchOffsetDeg) {
+        double clamped = Math.max(-4.0, Math.min(4.0, pitchOffsetDeg));
+        int key = (int) Math.round(clamped * 10.0);
+        if (mesh != null && key == uploadedPitchKey && fuseVertBuf != null && wedgeVertBuf != null) {
+            return;
+        }
+        boolean changed = (uploadedPitchKey != Integer.MIN_VALUE && key != uploadedPitchKey);
+        mesh = VavMesh.forPitchOffset(key / 10.0);
         cornerXv[0] = mesh.fuse.minXv; cornerYv[0] = mesh.fuse.minYv;
         cornerXv[1] = mesh.fuse.maxXv; cornerYv[1] = mesh.fuse.minYv;
         cornerXv[2] = mesh.fuse.minXv; cornerYv[2] = mesh.fuse.maxYv;
         cornerXv[3] = mesh.fuse.maxXv; cornerYv[3] = mesh.fuse.maxYv;
-
-        fullQuadBuf = makeFloatBuffer(FULL_QUAD);
-        spriteQuadBuf = makeFloatBuffer(CAR_SPRITE_QUAD);
-        shadowQuadBuf = makeFloatBuffer(CAR_SHADOW_QUAD);
         fuseVertBuf = makeFloatBuffer(mesh.fuse.vertices);
         fuseIdxBuf = makeShortBuffer(mesh.fuse.indices);
         wedgeVertBuf = makeFloatBuffer(mesh.wedge.vertices);
         wedgeIdxBuf = makeShortBuffer(mesh.wedge.indices);
-        gridBuf = makeFloatBuffer(mesh.gridLines);
+        if (gridBuf == null) {
+            gridBuf = makeFloatBuffer(mesh.gridLines);
+        }
+        uploadedPitchKey = key;
+        if (changed) {
+            lastMinCx = Integer.MIN_VALUE;
+            hasFusedOnce = false;
+        }
+    }
+
+    public void initGlResourcesOnGlThread(Context appCtx, ProbeSession sess) {
+        Context effectiveCtx = (appCtx != null) ? appCtx : this.ctx;
+        ensureMeshForPitch(sess != null ? sess.config().pitchOffsetDeg : VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
+
+        fullQuadBuf = makeFloatBuffer(FULL_QUAD);
+        spriteQuadBuf = makeFloatBuffer(CAR_SPRITE_QUAD);
+        shadowQuadBuf = makeFloatBuffer(CAR_SHADOW_QUAD);
         arcBuf = makeFloatBuffer(arcVerts);
         hudQuadBuf = makeFloatBuffer(hudQuadVerts);
         titleQuadBuf = makeFloatBuffer(titleQuadVerts);
@@ -724,6 +756,7 @@ public final class VavGlRenderer {
 
         long drawStartNs = System.nanoTime();
         ProbeSession sess = this.session;
+        ensureMeshForPitch(sess != null ? sess.config().pitchOffsetDeg : VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
         OdometryTracker odom = this.odometry;
         PerfMetrics perf = (sess != null) ? sess.perf() : null;
 
@@ -733,6 +766,7 @@ public final class VavGlRenderer {
             hasFusedOnce = false;
             lastFuseMs = 0L;
             depthRefDistM = 0.0;
+            clearedForCanIncompat = false;
         }
 
         boolean didFuse = false;
@@ -773,14 +807,45 @@ public final class VavGlRenderer {
                 odom.poseAt(frameTsMs - latencyMs, poseBuf);
             }
 
+            if (poseBuf.reversalCount != lastObservedRevCount) {
+                lastObservedRevCount = poseBuf.reversalCount;
+                pendingDepthClearOnReversal = true;
+                postReversalSkipFrames = POST_REVERSAL_SKIP_FRAMES;
+            }
+
             boolean doFuse = false;
-            if (!hasFusedOnce) {
-                doFuse = true;
-            } else if (nowMs - lastFuseMs >= MIN_FUSE_INTERVAL_MS) {
-                double dMove = Math.hypot(poseBuf.x - lastFusedX, poseBuf.y - lastFusedY);
-                double dYawDeg = Math.abs(Math.toDegrees(poseBuf.psi - lastFusedPsi));
-                if (dMove >= 0.05 || dYawDeg >= 0.9) {
+            if (poseBuf.canIncompatible) {
+                if (!clearedForCanIncompat) {
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboWorldId);
+                    GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+                    GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+                    GLES20.glClearColor(0f, 0f, 0f, 0f);
+                    if (hasWorldDepth) {
+                        GLES20.glDepthMask(true);
+                        GLES20.glClearDepthf(1.0f);
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
+                    } else {
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    }
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                    lastMinCx = Integer.MIN_VALUE;
+                    hasFusedOnce = false;
+                    clearedForCanIncompat = true;
+                }
+            } else {
+                clearedForCanIncompat = false;
+                if (!hasFusedOnce) {
                     doFuse = true;
+                } else if (poseBuf.directionUncertain) {
+                    // Pause world FBO painting during rolling D<->R shifts so uncertain heading/sign frames never burn double lines
+                } else if (postReversalSkipFrames > 0) {
+                    postReversalSkipFrames--;
+                } else if (nowMs - lastFuseMs >= MIN_FUSE_INTERVAL_MS) {
+                    double dMove = Math.hypot(poseBuf.x - lastFusedX, poseBuf.y - lastFusedY);
+                    double dYawDeg = Math.abs(Math.toDegrees(poseBuf.psi - lastFusedPsi));
+                    if (dMove >= 0.05 || dYawDeg >= 0.9) {
+                        doFuse = true;
+                    }
                 }
             }
             if (doFuse) {
@@ -986,8 +1051,18 @@ public final class VavGlRenderer {
         lastMaxCy = maxCy;
 
         double relDist = Math.max(0.0, pose.cumDistM - depthRefDistM);
-        float depthBias = (float) (0.50 - 0.035 * relDist);
-        if (hasWorldDepth && depthBias < 0.05f) {
+        float depthBias = (float) (0.50 - DEPTH_DECAY_PER_M * relDist);
+        if (pendingDepthClearOnReversal) {
+            pendingDepthClearOnReversal = false;
+            if (hasWorldDepth) {
+                GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+                GLES20.glDepthMask(true);
+                GLES20.glClearDepthf(1.0f);
+                GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT);
+            }
+            depthRefDistM = pose.cumDistM;
+            depthBias = 0.50f;
+        } else if (hasWorldDepth && depthBias < 0.05f) {
             GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
             GLES20.glDepthMask(true);
             GLES20.glClearDepthf(1.0f);
@@ -1338,17 +1413,20 @@ public final class VavGlRenderer {
         if (now - lastHudUploadMs < 250L && lastHudUploadMs > 0L) {
             return;
         }
-        String text = session != null ? session.hudLine() : "VAV 0.5.12";
-        if (text.equals(lastHudText) && lastHudUploadMs > 0L) {
+        boolean warn = (session != null && session.odometry().isCanIncompatible());
+        String text = session != null ? session.hudLine() : "VAV 0.5.14";
+        if (text.equals(lastHudText) && warn == lastHudWarn && lastHudUploadMs > 0L) {
             return;
         }
         lastHudText = text;
+        lastHudWarn = warn;
         lastHudUploadMs = now;
 
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(text) + 24f);
         hudBgRect.set(0f, 0f, tw, HUD_BMP_H);
         hudCanvas.drawRoundRect(hudBgRect, 6f, 6f, hudBgPaint);
+        hudTextPaint.setColor(warn ? 0xFFFBBF24 : 0xFF4ADE80);
         hudCanvas.drawText(text, 12f, HUD_BMP_H - 11f, hudTextPaint);
 
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texHudId);
@@ -1552,7 +1630,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.12";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.14";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

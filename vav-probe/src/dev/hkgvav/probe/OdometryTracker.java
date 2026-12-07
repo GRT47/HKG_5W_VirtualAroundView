@@ -6,6 +6,8 @@ package dev.hkgvav.probe;
  */
 public final class OdometryTracker {
     private static final int RING_CAP = 64;
+    public static final double MAX_PLAUSIBLE_WHEEL_KPH = 260.0;
+    public static final int CAN_INCOMPAT_THRESHOLD = 3;
 
     public static final class Pose {
         public long tMs;
@@ -16,6 +18,9 @@ public final class OdometryTracker {
         public int gear = -1;
         public double speedKph;
         public double cumDistM;
+        public boolean directionUncertain;
+        public int reversalCount;
+        public boolean canIncompatible;
 
         public void setFrom(Pose other) {
             this.tMs = other.tMs;
@@ -26,7 +31,46 @@ public final class OdometryTracker {
             this.gear = other.gear;
             this.speedKph = other.speedKph;
             this.cumDistM = other.cumDistM;
+            this.directionUncertain = other.directionUncertain;
+            this.reversalCount = other.reversalCount;
+            this.canIncompatible = other.canIncompatible;
         }
+    }
+
+    /**
+     * Validates that WHL_SPD11 wheel speeds look physically plausible (protects odometry and
+     * auto-calibration when running on another HKMC vehicle with a different hscan_mux fn table).
+     */
+    public static boolean isWheelSamplePlausible(CanSignals.Snapshot snap) {
+        if (snap == null) {
+            return false;
+        }
+        double rl = snap.whlRl;
+        double rr = snap.whlRr;
+        if (Double.isNaN(rl) || Double.isInfinite(rl) || rl < 0.0 || rl > MAX_PLAUSIBLE_WHEEL_KPH
+                || Double.isNaN(rr) || Double.isInfinite(rr) || rr < 0.0 || rr > MAX_PLAUSIBLE_WHEEL_KPH) {
+            return false;
+        }
+        if (Math.abs(rl - rr) > Math.max(15.0, 0.40 * Math.max(rl, rr))) {
+            return false;
+        }
+        double fl = snap.whlFl;
+        double fr = snap.whlFr;
+        if (!Double.isNaN(fl) && !Double.isNaN(fr)) {
+            if (Double.isInfinite(fl) || fl < 0.0 || fl > MAX_PLAUSIBLE_WHEEL_KPH
+                    || Double.isInfinite(fr) || fr < 0.0 || fr > MAX_PLAUSIBLE_WHEEL_KPH) {
+                return false;
+            }
+            if (Math.abs(fl - fr) > Math.max(20.0, 0.45 * Math.max(fl, fr))) {
+                return false;
+            }
+            double vFront = 0.5 * (fl + fr);
+            double vRear = 0.5 * (rl + rr);
+            if (Math.abs(vFront - vRear) > Math.max(25.0, 0.45 * Math.max(vFront, vRear))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private final Pose[] ring = new Pose[RING_CAP];
@@ -43,6 +87,7 @@ public final class OdometryTracker {
     private double pendingMinVKph;
     private long pendingLowSinceMs = -1L;
     private boolean pendingDecelSeen;
+    private int reversalCount;
 
     private int latestGear = -1;
     private double latestSasDeg;
@@ -55,6 +100,12 @@ public final class OdometryTracker {
     private double y;
     private double psi;
     private double cumDistM;
+
+    private int consecutiveInvalidWhl;
+    private int consecutiveValidWhl;
+    private int totalInvalidWhl;
+    private int totalValidWhl;
+    private boolean canIncompatible;
 
     public OdometryTracker() {
         for (int i = 0; i < RING_CAP; i++) {
@@ -86,6 +137,18 @@ public final class OdometryTracker {
         return wheelDiffMaxWeight;
     }
 
+    public synchronized boolean isCanIncompatible() {
+        return canIncompatible;
+    }
+
+    public synchronized int invalidWhlCount() {
+        return totalInvalidWhl;
+    }
+
+    public synchronized int validWhlCount() {
+        return totalValidWhl;
+    }
+
     public synchronized void reset() {
         count = 0;
         writeIdx = 0;
@@ -99,12 +162,18 @@ public final class OdometryTracker {
         pendingMinVKph = 0.0;
         pendingLowSinceMs = -1L;
         pendingDecelSeen = false;
+        reversalCount = 0;
         latestGear = -1;
         latestSasDeg = 0.0;
         x = 0.0;
         y = 0.0;
         psi = 0.0;
         cumDistM = 0.0;
+        consecutiveInvalidWhl = 0;
+        consecutiveValidWhl = 0;
+        totalInvalidWhl = 0;
+        totalValidWhl = 0;
+        canIncompatible = false;
     }
 
     public synchronized void onTelemetry(int fn, CanSignals.Snapshot snap, long tMs) {
@@ -119,8 +188,38 @@ public final class OdometryTracker {
         if (fn != CanSignals.FN_WHL_SPD11) {
             return;
         }
-        if (Double.isNaN(snap.whlRl) || Double.isNaN(snap.whlRr)) {
+        if (!isWheelSamplePlausible(snap)) {
+            totalInvalidWhl++;
+            consecutiveInvalidWhl++;
+            consecutiveValidWhl = 0;
+            if (consecutiveInvalidWhl >= CAN_INCOMPAT_THRESHOLD) {
+                canIncompatible = true;
+            }
+            hasPrevWhl = false;
+
+            Pose slot = ring[writeIdx];
+            slot.tMs = tMs;
+            slot.x = x;
+            slot.y = y;
+            slot.psi = psi;
+            slot.sasDeg = latestSasDeg;
+            slot.gear = latestGear;
+            slot.speedKph = 0.0;
+            slot.cumDistM = cumDistM;
+            slot.directionUncertain = false;
+            slot.reversalCount = reversalCount;
+            slot.canIncompatible = canIncompatible;
+            writeIdx = (writeIdx + 1) % RING_CAP;
+            if (count < RING_CAP) {
+                count++;
+            }
             return;
+        }
+        totalValidWhl++;
+        consecutiveValidWhl++;
+        consecutiveInvalidWhl = 0;
+        if (canIncompatible && consecutiveValidWhl >= CAN_INCOMPAT_THRESHOLD) {
+            canIncompatible = false;
         }
 
         double vKph = 0.5 * (snap.whlRl + snap.whlRr);
@@ -132,6 +231,7 @@ public final class OdometryTracker {
         }
 
         int stepSign;
+        boolean uncertain = false;
         if (des == 0) {
             stepSign = (vKph > 0.10) ? curSign : 0;
             pendingDes = 0;
@@ -143,6 +243,7 @@ public final class OdometryTracker {
             pendingLowSinceMs = -1L;
             pendingDecelSeen = false;
         } else {
+            uncertain = true;
             // Shifting D<->R while rolling: wait until stop, speed-trough rebound (any trough),
             // low-speed reversal plateau, or hard safety timeout before flipping direction.
             if (pendingDes != des) {
@@ -173,6 +274,8 @@ public final class OdometryTracker {
                 pendingDes = 0;
                 pendingLowSinceMs = -1L;
                 pendingDecelSeen = false;
+                reversalCount++;
+                uncertain = false;
             }
             stepSign = curSign;
         }
@@ -186,7 +289,7 @@ public final class OdometryTracker {
                 double omegaSas = (vMps / VavCalibration.WHEELBASE_M) * Math.tan(delta);
                 double omega = omegaSas;
                 if (wheelDiffMaxWeight > 0.0 && vKph >= 1.2 && Math.abs(omegaSas) >= 0.04) {
-                    double omegaWhl = stepSign * ((snap.whlRr - snap.whlRl) / 3.6) / VavCalibration.REAR_TRACK_M;
+                    double omegaWhl = stepSign * ((snap.whlRr - snap.whlRl) / 3.6) / VavCalibration.EFFECTIVE_REAR_TRACK_M;
                     if (omegaWhl * omegaSas > 0.0
                             && Math.abs(omegaWhl) >= 0.65 * Math.abs(omegaSas)
                             && Math.abs(omegaWhl) <= 1.45 * Math.abs(omegaSas)) {
@@ -216,6 +319,9 @@ public final class OdometryTracker {
         slot.gear = latestGear;
         slot.speedKph = vKph;
         slot.cumDistM = cumDistM;
+        slot.directionUncertain = uncertain;
+        slot.reversalCount = reversalCount;
+        slot.canIncompatible = canIncompatible;
         writeIdx = (writeIdx + 1) % RING_CAP;
         if (count < RING_CAP) {
             count++;
@@ -233,6 +339,9 @@ public final class OdometryTracker {
             out.gear = latestGear;
             out.speedKph = 0.0;
             out.cumDistM = 0.0;
+            out.directionUncertain = false;
+            out.reversalCount = 0;
+            out.canIncompatible = false;
             return false;
         }
 
@@ -266,6 +375,9 @@ public final class OdometryTracker {
                 out.speedKph = prev.speedKph + (cur.speedKph - prev.speedKph) * u;
                 out.cumDistM = prev.cumDistM + (cur.cumDistM - prev.cumDistM) * u;
                 out.gear = (u >= 0.5) ? cur.gear : prev.gear;
+                out.directionUncertain = prev.directionUncertain || cur.directionUncertain;
+                out.reversalCount = (u >= 0.5) ? cur.reversalCount : prev.reversalCount;
+                out.canIncompatible = prev.canIncompatible || cur.canIncompatible;
                 return true;
             }
             prev = cur;
