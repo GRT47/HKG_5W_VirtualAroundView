@@ -4,6 +4,19 @@
 
 # 버전별 변경 이력
 
+## v0.5.15 — 제네시스 G70 (`IKPE2` / `tcc803x`) 정식 CAN · 차량 제원 프로파일 & 런타임 자동 감지
+
+- **다차종 CAN 매핑 & 차량 제원 프로파일 구조 도입 (`VehicleProfile` + `SystemInspector` + `CanSignals`)**:
+  - 제보자 실차(`IKPE2` / `tcc803x`, `2,183`개 HSCAN 패킷·`5`개 주행 세션) 전수 분석으로 제네시스 G70 HSCAN 매핑을 정식 확정·탑재했습니다.
+    - `0x6E` (`WHL_SPD11`, 4륜 14bit LE × `0.03125 km/h`, `2,183`건 이상치 `0`)
+    - `0x53` (`SAS11`, 16bit signed LE × `0.1°`, `b[2]*4`, `-446.4° ~ +445.6°`, `SAS_Stat=0x07`)
+    - `0x5E` (`GEAR`, `b[1] & 0x0F`, `0=P / 5=D / 6=N / 7=R` 동일 코드표)
+  - G70 공식 차량 제원(`wheelbase=2.835m`, `track=1.596m`, `rearTrack=1.604m`, `rearOverhang=1.045m`, `frontOverhang=0.805m`, `widthMirrors=2.050m`, 기준 조향비 `12.8`)을 분리해 [OdometryTracker.java](../vav-probe/src/dev/hkgvav/probe/OdometryTracker.java), [OnlineSteerCalibrator.java](../vav-probe/src/dev/hkgvav/probe/OnlineSteerCalibrator.java), [VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java)의 아커만 적분·조향비 학습·차량/궤적 오버레이가 차종별로 동작합니다(기존 니로 EV `DE22EV` 동작 100% 동일 유지).
+- **부팅 프로파일 자동 선택 + 제로-할당 런타임 HSCAN 자동 감지 폴백 (`CanSignals` + `HscanTelemetry` + `RearCameraHooks` + `ProbeSession`)**:
+  - 부팅 시 `ro.build.product` / `ro.board.platform` 기반으로 `DE22EV` 또는 `IKPE2` 프로파일을 자동 선택하며, `NIRO_EV`에서 `0x29` 이상치 3회 + `0x6E`/`0x53` 정상 패킷 3회 감지 시 `IKPE2`로 즉시 전환(프로파일 전환 시 오도메트리·자동 조향비·`HscanTelemetry` 기어 워처 동시 동기화, `telemetry.csv`에는 실제 와이어 `fn` 기록).
+
+---
+
 ## v0.5.14 — 피치·요·4륜 아커만 보정 · 롤링 변속 고스팅 완화 · 타 차종 CAN/`tcc803x` 안전장치
 
 - **`system_server` 무접촉 조기 `CameraService` 기동 및 핸드오버 폴링 (`RearCameraHooks` + `SystemInspector`)**:

@@ -39,7 +39,8 @@ public final class RearCameraHooks {
     private static final String CAMERA_ACTIVE_FLAG = ProbeSession.ROOT_DIR + "/.camera_active";
     private static final File AUTO_CAL_FILE = new File(ProbeSession.ROOT_DIR, "auto_cal.txt");
     private static final OnlineSteerCalibrator AUTO_CAL = new OnlineSteerCalibrator();
-    private static final CanSignals BG_CAL_SIGNALS = new CanSignals();
+    private static final CanSignals BG_CAL_SIGNALS = new CanSignals(VehicleProfile.NIRO_EV, true);
+    private static volatile VehicleProfile activeProfile = VehicleProfile.NIRO_EV;
     private static volatile long lastAutoCalSaveMs = 0L;
     private static final long GEAR_R_OVERLAY_DEBOUNCE_MS = 150L;
     private static final long PREOPEN_HSCAN_GUARD_MS = 3500L;
@@ -133,8 +134,13 @@ public final class RearCameraHooks {
         BootLogger.installCrashFlushHandler();
         syncFileLogging(mod);
         setCameraActiveFlag(false);
-        logBoot("RearCameraHooks.install v0.5.14 in " + app.packageName + " (" + app.processName
-                + ") up=" + SystemClock.uptimeMillis()
+        final VehicleProfile detectedProfile = SystemInspector.detectVehicleProfile();
+        activeProfile = detectedProfile;
+        BG_CAL_SIGNALS.setProfile(detectedProfile);
+        AUTO_CAL.setVehicleProfile(detectedProfile);
+        logBoot("RearCameraHooks.install v0.5.15 in " + app.packageName + " (" + app.processName
+                + ") profile=" + detectedProfile.id
+                + " up=" + SystemClock.uptimeMillis()
                 + " boot=" + SystemInspector.getProp("sys.boot_completed")
                 + " handover=" + SystemInspector.queryHandoverCompleted(app.context));
 
@@ -150,6 +156,17 @@ public final class RearCameraHooks {
             BG_CAL_SIGNALS.setSink(new CanSignals.TelemetrySink() {
                 @Override
                 public void onRelevantRecord(int fn, CanSignals.Snapshot snap, long tMs) {
+                    VehicleProfile sigProf = BG_CAL_SIGNALS.profile();
+                    if (sigProf != activeProfile) {
+                        activeProfile = sigProf;
+                        AUTO_CAL.setVehicleProfile(sigProf);
+                        HscanTelemetry curHs = sharedHscan;
+                        if (curHs != null) {
+                            curHs.setVehicleProfile(sigProf);
+                        }
+                        bgInvalidWhlStreak = 0;
+                        logBoot("auto-detected HSCAN vehicle profile=" + sigProf.id);
+                    }
                     if (fn == CanSignals.FN_WHL_SPD11) {
                         bgInvalidWhlStreak = OdometryTracker.isWheelSamplePlausible(snap)
                                 ? 0 : (bgInvalidWhlStreak + 1);
@@ -167,6 +184,7 @@ public final class RearCameraHooks {
                 }
             });
             HscanTelemetry hs = new HscanTelemetry();
+            hs.setVehicleProfile(detectedProfile);
             hs.setBackgroundListener(BG_CAL_SIGNALS);
             hs.setGearTransitionListener(new HscanTelemetry.GearTransitionListener() {
                 @Override
@@ -1514,6 +1532,8 @@ public final class RearCameraHooks {
 
     private static ProbeSession.Config readConfig(ModContext mod) {
         ProbeSession.Config cfg = new ProbeSession.Config();
+        VehicleProfile vp = activeProfile != null ? activeProfile : VehicleProfile.NIRO_EV;
+        cfg.vehicleProfile = vp;
         cfg.captureMode = mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE);
         cfg.previewSize = mod.settingString("preview_size", "default");
         cfg.layoutMode = mod.settingString("layout_mode", "split_1140_640");
@@ -1525,7 +1545,7 @@ public final class RearCameraHooks {
             cfg.effectiveSteerRatio = AUTO_CAL.effectiveSteerRatio();
             cfg.steerAutoLearned = AUTO_CAL.hasLearnedRatio();
         } else {
-            double manualSr = parseDoubleSafe(cfg.steerRatioMode, VavCalibration.STEER_RATIO);
+            double manualSr = parseDoubleSafe(cfg.steerRatioMode, vp.defaultSteerRatio);
             cfg.effectiveSteerRatio = Math.max(10.5, Math.min(17.5, manualSr));
             cfg.steerAutoLearned = false;
         }

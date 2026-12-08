@@ -35,6 +35,7 @@ public final class HscanTelemetry implements Runnable {
     private volatile long lastDataMs;
     private volatile String lastError = "";
     private volatile int lastWatcherGear = -1;
+    private volatile VehicleProfile vehicleProfile = VehicleProfile.NIRO_EV;
     private Thread thread;
 
     public HscanTelemetry() {
@@ -46,8 +47,8 @@ public final class HscanTelemetry implements Runnable {
         this.framer = new HscanFramer(new HscanFramer.RecordListener() {
             @Override
             public void onRecord(int fn, byte[] buf, int off, int len, long tMs) {
-                if ((fn & 0xFF) == CanSignals.FN_VCU1 && len >= 6) {
-                    int gear = (buf[off + 1] >> 3) & 0x0F;
+                int gear = vehicleProfile.decodeGear(fn & 0xFF, buf, off, len);
+                if (gear >= 0) {
                     int prev = lastWatcherGear;
                     if (gear != prev) {
                         lastWatcherGear = gear;
@@ -83,6 +84,16 @@ public final class HscanTelemetry implements Runnable {
 
     public void setRawTap(RawTap tap) {
         this.rawTap = tap;
+    }
+
+    public void setVehicleProfile(VehicleProfile p) {
+        if (p != null) {
+            this.vehicleProfile = p;
+        }
+    }
+
+    public VehicleProfile vehicleProfile() {
+        return vehicleProfile;
     }
 
     public synchronized void start() {

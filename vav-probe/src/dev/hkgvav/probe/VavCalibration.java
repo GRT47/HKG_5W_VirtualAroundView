@@ -46,17 +46,25 @@ public final class VavCalibration {
      * Solves 0.5*(hypot(R - TRACK_M/2, WHEELBASE_M) + hypot(R + TRACK_M/2, WHEELBASE_M)) / R = vFront / vRear.
      */
     public static double solveAckermannSteerDeg(double vRear, double vFront) {
+        return solveAckermannSteerDeg(vRear, vFront, WHEELBASE_M, TRACK_M);
+    }
+
+    /**
+     * Computes exact 4-wheel Ackermann inner steer angle (deg) from rear vs front average wheel speeds
+     * for arbitrary vehicle wheelbase & track dimensions.
+     */
+    public static double solveAckermannSteerDeg(double vRear, double vFront, double wheelbaseM, double trackM) {
         if (Double.isNaN(vRear) || Double.isNaN(vFront) || vRear <= 0.1 || vFront <= vRear * 1.002) {
             return 0.0;
         }
         double target = vFront / vRear;
-        double halfTrack = 0.5 * TRACK_M;
+        double halfTrack = 0.5 * trackM;
         double lo = halfTrack + 0.20;
         double hi = 200.0;
         for (int i = 0; i < 28; i++) {
             double mid = 0.5 * (lo + hi);
-            double rIn = Math.hypot(mid - halfTrack, WHEELBASE_M);
-            double rOut = Math.hypot(mid + halfTrack, WHEELBASE_M);
+            double rIn = Math.hypot(mid - halfTrack, wheelbaseM);
+            double rOut = Math.hypot(mid + halfTrack, wheelbaseM);
             double ratio = (0.5 * (rIn + rOut)) / mid;
             if (ratio > target) {
                 lo = mid;
@@ -65,7 +73,7 @@ public final class VavCalibration {
             }
         }
         double rCenter = 0.5 * (lo + hi);
-        return Math.toDegrees(Math.atan(WHEELBASE_M / rCenter));
+        return Math.toDegrees(Math.atan(wheelbaseM / rCenter));
     }
 
     /**

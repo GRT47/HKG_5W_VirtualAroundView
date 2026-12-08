@@ -350,6 +350,7 @@ public final class VavGlRenderer {
 
     private VavMesh mesh;
     private int uploadedPitchKey = Integer.MIN_VALUE;
+    private VehicleProfile uploadedCarProfile;
     private FloatBuffer fullQuadBuf;
     private FloatBuffer spriteQuadBuf;
     private FloatBuffer shadowQuadBuf;
@@ -567,6 +568,7 @@ public final class VavGlRenderer {
         this.resetPending = true;
         this.hasLatchedFrame = false;
         this.uploadedPitchKey = Integer.MIN_VALUE;
+        this.uploadedCarProfile = null;
         this.pendingDepthClearOnReversal = false;
     }
 
@@ -615,13 +617,51 @@ public final class VavGlRenderer {
         }
     }
 
+    private void ensureCarQuads(VehicleProfile vp) {
+        if (vp == null) vp = VehicleProfile.NIRO_EV;
+        if (vp == uploadedCarProfile && spriteQuadBuf != null && shadowQuadBuf != null) {
+            return;
+        }
+        uploadedCarProfile = vp;
+        float ndcLeft = -(float) (vp.widthMirrorsM * 0.5) / VAV_Y_HALF;
+        float ndcRight = -ndcLeft;
+        float ndcRear = 2.0f * ((-(float) vp.rearOverhangM - VAV_X_MIN) / (VAV_X_MAX - VAV_X_MIN)) - 1.0f;
+        float ndcFront = 2.0f * (((float) (vp.wheelbaseM + vp.frontOverhangM) - VAV_X_MIN) / (VAV_X_MAX - VAV_X_MIN)) - 1.0f;
+
+        float[] sp = new float[] {
+                ndcLeft,  ndcRear,  0f, 1f,
+                ndcRight, ndcRear,  1f, 1f,
+                ndcLeft,  ndcFront, 0f, 0f,
+                ndcRight, ndcFront, 1f, 0f
+        };
+        float sxOff = 0.030f;
+        float syOff = -0.025f;
+        float[] sh = new float[] {
+                ndcLeft - 0.02f + sxOff,  ndcRear - 0.015f + syOff,  0f, 1f,
+                ndcRight + 0.02f + sxOff, ndcRear - 0.015f + syOff,  1f, 1f,
+                ndcLeft - 0.02f + sxOff,  ndcFront + 0.015f + syOff, 0f, 0f,
+                ndcRight + 0.02f + sxOff, ndcFront + 0.015f + syOff, 1f, 0f
+        };
+        if (spriteQuadBuf == null) {
+            spriteQuadBuf = makeFloatBuffer(sp);
+        } else {
+            spriteQuadBuf.position(0);
+            spriteQuadBuf.put(sp).position(0);
+        }
+        if (shadowQuadBuf == null) {
+            shadowQuadBuf = makeFloatBuffer(sh);
+        } else {
+            shadowQuadBuf.position(0);
+            shadowQuadBuf.put(sh).position(0);
+        }
+    }
+
     public void initGlResourcesOnGlThread(Context appCtx, ProbeSession sess) {
         Context effectiveCtx = (appCtx != null) ? appCtx : this.ctx;
         ensureMeshForPitch(sess != null ? sess.config().pitchOffsetDeg : VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
+        ensureCarQuads(sess != null ? sess.config().vehicleProfile : VehicleProfile.NIRO_EV);
 
         fullQuadBuf = makeFloatBuffer(FULL_QUAD);
-        spriteQuadBuf = makeFloatBuffer(CAR_SPRITE_QUAD);
-        shadowQuadBuf = makeFloatBuffer(CAR_SHADOW_QUAD);
         arcBuf = makeFloatBuffer(arcVerts);
         hudQuadBuf = makeFloatBuffer(hudQuadVerts);
         titleQuadBuf = makeFloatBuffer(titleQuadVerts);
@@ -757,6 +797,7 @@ public final class VavGlRenderer {
         long drawStartNs = System.nanoTime();
         ProbeSession sess = this.session;
         ensureMeshForPitch(sess != null ? sess.config().pitchOffsetDeg : VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
+        ensureCarQuads(sess != null ? sess.config().vehicleProfile : VehicleProfile.NIRO_EV);
         OdometryTracker odom = this.odometry;
         PerfMetrics perf = (sess != null) ? sess.perf() : null;
 
@@ -1294,13 +1335,14 @@ public final class VavGlRenderer {
         int gear = pose.gear;
         if (gear != 5 && gear != 7) return;
 
+        OdometryTracker odom = this.odometry;
+        VehicleProfile vp = (odom != null) ? odom.vehicleProfile() : VehicleProfile.NIRO_EV;
         double dir = (gear == 5) ? 1.0 : -1.0;
         double baseX = (gear == 5)
-                ? (VavCalibration.WHEELBASE_M + 0.05)
-                : (-VavCalibration.REAR_OVERHANG_M - 0.05);
-        double halfTrack = VavCalibration.TRACK_M * 0.5;
-        OdometryTracker odom = this.odometry;
-        double steerRatio = (odom != null) ? odom.steerRatio() : VavCalibration.STEER_RATIO;
+                ? (vp.wheelbaseM + 0.05)
+                : (-vp.rearOverhangM - 0.05);
+        double halfTrack = vp.trackM * 0.5;
+        double steerRatio = (odom != null) ? odom.steerRatio() : vp.defaultSteerRatio;
         double sasOff = (odom != null) ? odom.sasOffsetDeg() : 0.0;
         double delta = Math.toRadians((pose.sasDeg - sasOff) / steerRatio);
 
@@ -1322,7 +1364,7 @@ public final class VavGlRenderer {
                     xv = baseX + dir * s;
                     yv = yOff;
                 } else {
-                    double rCenter = VavCalibration.WHEELBASE_M / Math.tan(delta);
+                    double rCenter = vp.wheelbaseM / Math.tan(delta);
                     double th = dir * (s / rCenter);
                     double dx = baseX;
                     double dy = yOff - rCenter;
@@ -1414,7 +1456,7 @@ public final class VavGlRenderer {
             return;
         }
         boolean warn = (session != null && session.odometry().isCanIncompatible());
-        String text = session != null ? session.hudLine() : "VAV 0.5.14";
+        String text = session != null ? session.hudLine() : "VAV 0.5.15";
         if (text.equals(lastHudText) && warn == lastHudWarn && lastHudUploadMs > 0L) {
             return;
         }
@@ -1630,7 +1672,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.14";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.15";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

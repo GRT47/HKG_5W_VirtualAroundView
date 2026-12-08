@@ -30,12 +30,27 @@ public final class OnlineSteerCalibrator {
 
     private final Object ioLock = new Object();
 
+    private VehicleProfile profile = VehicleProfile.NIRO_EV;
     private double learnedSteerRatio = DEFAULT_STEER_RATIO;
     private int ratioSamples;
     private double learnedSasOffsetDeg = 0.0;
     private int offsetSamples;
     private int modSeq;
     private int savedSeq;
+
+    public synchronized void setVehicleProfile(VehicleProfile p) {
+        if (p == null) {
+            return;
+        }
+        this.profile = p;
+        if (this.ratioSamples == 0) {
+            this.learnedSteerRatio = clamp(p.defaultSteerRatio, MIN_STEER_RATIO, MAX_STEER_RATIO);
+        }
+    }
+
+    public synchronized VehicleProfile vehicleProfile() {
+        return profile;
+    }
 
     public synchronized void onTelemetry(int fn, CanSignals.Snapshot snap) {
         if (fn != CanSignals.FN_WHL_SPD11 || snap == null) {
@@ -50,7 +65,7 @@ public final class OnlineSteerCalibrator {
         }
 
         double deltaWhlDeg = Math.toDegrees(Math.atan(
-                (VavCalibration.WHEELBASE_M / VavCalibration.EFFECTIVE_REAR_TRACK_M)
+                (profile.wheelbaseM / profile.effectiveRearTrackM)
                         * ((snap.whlRr - snap.whlRl) / vKph)));
 
         // 1) Straight-driving SAS zero-offset learning (Drive only, minimal steering motion)
@@ -82,14 +97,15 @@ public final class OnlineSteerCalibrator {
                     && Math.abs(deltaWhlDeg) >= 5.0
                     && (deltaWhlDeg * sasCorr) > 0.0) {
                 double latAcc = Math.abs((vKph / 3.6) * ((snap.whlRr - snap.whlRl) / 3.6)
-                        / VavCalibration.EFFECTIVE_REAR_TRACK_M);
+                        / profile.effectiveRearTrackM);
                 if (latAcc <= 1.2) {
                     double deltaEff = deltaWhlDeg;
                     if (!Double.isNaN(snap.whlFl) && !Double.isNaN(snap.whlFr)
                             && Math.abs(sasCorr) >= 180.0) {
                         double vFront = 0.5 * (snap.whlFl + snap.whlFr);
                         if (vFront > vKph * 1.02) {
-                            double deltaVfVr = VavCalibration.solveAckermannSteerDeg(vKph, vFront);
+                            double deltaVfVr = VavCalibration.solveAckermannSteerDeg(
+                                    vKph, vFront, profile.wheelbaseM, profile.trackM);
                             if (deltaVfVr >= 0.80 * Math.abs(deltaWhlDeg)
                                     && deltaVfVr <= 1.25 * Math.abs(deltaWhlDeg)) {
                                 double blendAbs = 0.65 * deltaVfVr + 0.35 * Math.abs(deltaWhlDeg);
@@ -115,8 +131,9 @@ public final class OnlineSteerCalibrator {
     }
 
     public synchronized double effectiveSteerRatio() {
+        double base = profile.defaultSteerRatio;
         double ramp = Math.min(1.0, ratioSamples / (double) RATIO_RAMP_SAMPLES);
-        return DEFAULT_STEER_RATIO + ramp * (learnedSteerRatio - DEFAULT_STEER_RATIO);
+        return base + ramp * (learnedSteerRatio - base);
     }
 
     public synchronized double effectiveSasOffsetDeg() {
@@ -153,7 +170,10 @@ public final class OnlineSteerCalibrator {
         }
         synchronized (ioLock) {
             int fileVersion = 1;
-            double sr = DEFAULT_STEER_RATIO;
+            double sr;
+            synchronized (this) {
+                sr = profile.defaultSteerRatio;
+            }
             int rSamp = 0;
             double off = 0.0;
             int oSamp = 0;
@@ -196,7 +216,9 @@ public final class OnlineSteerCalibrator {
             boolean migrated = false;
             if (fileVersion < FORMAT_VERSION) {
                 migrated = (rSamp > 0);
-                sr = DEFAULT_STEER_RATIO;
+                synchronized (this) {
+                    sr = profile.defaultSteerRatio;
+                }
                 rSamp = 0;
             }
             synchronized (this) {

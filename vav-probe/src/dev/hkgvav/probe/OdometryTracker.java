@@ -92,6 +92,7 @@ public final class OdometryTracker {
     private int latestGear = -1;
     private double latestSasDeg;
 
+    private VehicleProfile vehicleProfile = VehicleProfile.NIRO_EV;
     private double steerRatio = VavCalibration.STEER_RATIO;
     private double sasOffsetDeg = 0.0;
     private double wheelDiffMaxWeight = 0.45;
@@ -111,6 +112,17 @@ public final class OdometryTracker {
         for (int i = 0; i < RING_CAP; i++) {
             ring[i] = new Pose();
         }
+    }
+
+    public synchronized void setVehicleProfile(VehicleProfile p) {
+        if (p != null) {
+            this.vehicleProfile = p;
+            this.steerRatio = Math.max(10.5, Math.min(17.5, p.defaultSteerRatio));
+        }
+    }
+
+    public synchronized VehicleProfile vehicleProfile() {
+        return vehicleProfile;
     }
 
     public synchronized void configure(double steerRatio, double sasOffsetDeg, double wheelDiffMaxWeight) {
@@ -286,10 +298,10 @@ public final class OdometryTracker {
                 double vMps = stepSign * vKph / 3.6;
                 double effSas = latestSasDeg - sasOffsetDeg;
                 double delta = Math.toRadians(effSas / steerRatio);
-                double omegaSas = (vMps / VavCalibration.WHEELBASE_M) * Math.tan(delta);
+                double omegaSas = (vMps / vehicleProfile.wheelbaseM) * Math.tan(delta);
                 double omega = omegaSas;
                 if (wheelDiffMaxWeight > 0.0 && vKph >= 1.2 && Math.abs(omegaSas) >= 0.04) {
-                    double omegaWhl = stepSign * ((snap.whlRr - snap.whlRl) / 3.6) / VavCalibration.EFFECTIVE_REAR_TRACK_M;
+                    double omegaWhl = stepSign * ((snap.whlRr - snap.whlRl) / 3.6) / vehicleProfile.effectiveRearTrackM;
                     if (omegaWhl * omegaSas > 0.0
                             && Math.abs(omegaWhl) >= 0.65 * Math.abs(omegaSas)
                             && Math.abs(omegaWhl) <= 1.45 * Math.abs(omegaSas)) {

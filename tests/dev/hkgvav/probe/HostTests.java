@@ -200,6 +200,7 @@ public final class HostTests {
         testRecordingPolicyAndRetention();
         testCanIncompatibilityGuard();
         testPreviewSizePlatformPolicy();
+        testVehicleProfileAndIkpe2CanDecoding();
         testDashboardModelParity();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
@@ -1517,5 +1518,99 @@ public final class HostTests {
         int[] ov4 = VavCalibration.resolvePreviewSize("800x480", "tcc803x");
         check(ov4 != null && ov4[0] == 800 && ov4[1] == 480, "explicit 800x480");
         System.out.println("HostTests: preview_size platform policy OK");
+    }
+
+    private static void testVehicleProfileAndIkpe2CanDecoding() {
+        check(VehicleProfile.forDevice("DE22EV.KOR.S5W_M.V039.001.260902", "tcc897x") == VehicleProfile.NIRO_EV,
+                "DE22EV/tcc897x resolves NIRO_EV");
+        check(VehicleProfile.forDevice("IKPE2.KOR.0000.V040.001.261103", "tcc803x") == VehicleProfile.IKPE2,
+                "IKPE2/tcc803x resolves IKPE2");
+        check(VehicleProfile.forDevice("OTHER", "tcc803x") == VehicleProfile.IKPE2,
+                "tcc803x board resolves IKPE2");
+        check(VehicleProfile.forDevice("", "") == VehicleProfile.NIRO_EV,
+                "empty device resolves NIRO_EV");
+
+        // 2) Authentic IKPE2 CAN records (0x6E WHL, 0x53 SAS, 0x5E GEAR) + OdometryTracker integration
+        final CanSignals ikSig = new CanSignals(VehicleProfile.IKPE2, false);
+        final OdometryTracker ikOdom = new OdometryTracker();
+        ikOdom.setVehicleProfile(VehicleProfile.IKPE2);
+        final int[] lastRawFn = new int[] { -1 };
+        ikSig.setSink(new CanSignals.TelemetrySink() {
+            @Override
+            public void onRelevantRecord(int fn, CanSignals.Snapshot snap, long tMs) {
+                lastRawFn[0] = snap.rawFn;
+                ikOdom.onTelemetry(fn, snap, tMs);
+            }
+        });
+
+        byte[] g7 = new byte[] { 0x00, 0x47, (byte) 0x80, (byte) 0xFF, 0x4C, 0x00, 0x00, (byte) 0xB4 };
+        byte[] g5 = new byte[] { 0x00, 0x45, (byte) 0x80, (byte) 0xFF, 0x4F, 0x00, 0x00, 0x68 };
+        byte[] g0 = new byte[] { 0x00, 0x40, (byte) 0x88, (byte) 0xFF, 0x4E, 0x3C, 0x05, 0x08 };
+        byte[] sasNeg = new byte[] { (byte) 0xB1, (byte) 0xFF, 0x05, 0x07, (byte) 0xA2, 0x3B }; // -7.9 deg, spd=20
+        byte[] sasFullL = new byte[] { 0x68, 0x11, 0x02, 0x07, 0x00, 0x00 }; // +445.6 deg
+        byte[] sasFullR = new byte[] { (byte) 0x90, (byte) 0xEE, 0x00, 0x07, 0x00, 0x00 }; // -446.4 deg
+        byte[] whlZero = new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        byte[] whl5k = new byte[] { (byte) 0xA0, 0x00, (byte) 0xA0, 0x00, (byte) 0xA0, 0x00, (byte) 0xA0, 0x00 }; // 5.0 kph
+
+        ikSig.onRecord(0x5E, g0, 0, g0.length, 900L);
+        check(lastRawFn[0] == 0x5E && ikSig.snapshot().gear == 0, "IKPE2 P=0 decoded");
+        ikSig.onRecord(0x5E, g7, 0, g7.length, 950L);
+        check(ikSig.snapshot().gear == 7, "IKPE2 R=7 decoded");
+        ikSig.onRecord(0x53, sasFullL, 0, sasFullL.length, 960L);
+        checkClose(ikSig.snapshot().sasDeg, 445.6, 0.05, "IKPE2 SAS +445.6 deg");
+        ikSig.onRecord(0x53, sasFullR, 0, sasFullR.length, 970L);
+        checkClose(ikSig.snapshot().sasDeg, -446.4, 0.05, "IKPE2 SAS -446.4 deg");
+        ikSig.onRecord(0x53, sasNeg, 0, sasNeg.length, 980L);
+        checkClose(ikSig.snapshot().sasDeg, -7.9, 0.05, "IKPE2 SAS -7.9 deg");
+        check(ikSig.snapshot().sasSpd == 20, "IKPE2 sasSpd=20");
+
+        for (int i = 0; i <= 10; i++) {
+            ikSig.onRecord(0x6E, whl5k, 0, whl5k.length, 1000L + i * 100L);
+        }
+        check(lastRawFn[0] == 0x6E, "rawFn preserves 0x6E wire fn");
+        OdometryTracker.Pose pRev = new OdometryTracker.Pose();
+        ikOdom.latest(pRev);
+        check(!ikOdom.isCanIncompatible() && !pRev.canIncompatible, "IKPE2 odometry not marked incompatible");
+        check(pRev.x < -1.30 && pRev.x > -1.48, "IKPE2 reverse ~1.39m: " + pRev.x);
+
+        ikSig.onRecord(0x5E, g5, 0, g5.length, 2100L);
+        check(ikSig.snapshot().gear == 5, "IKPE2 D=5 decoded");
+        ikSig.onRecord(0x6E, whlZero, 0, whlZero.length, 2150L);
+        for (int i = 0; i <= 5; i++) {
+            ikSig.onRecord(0x6E, whl5k, 0, whl5k.length, 2200L + i * 100L);
+        }
+        OdometryTracker.Pose pFwd = new OdometryTracker.Pose();
+        ikOdom.latest(pFwd);
+        check(pFwd.x > pRev.x + 0.55, "IKPE2 D forward moves +x: " + pFwd.x);
+
+        String sum = ikSig.summaryText();
+        check(sum.contains("can_profile=ikpe2")
+                && sum.contains("WHL_SPD11(0x6E)")
+                && sum.contains("SAS11(0x53)")
+                && sum.contains("GEAR(0x5E)"),
+                "IKPE2 summary formatting: " + sum);
+
+        // 3) Zero-alloc runtime auto-detect switches NIRO_EV -> IKPE2 on authentic G70 bus,
+        //    and stays NIRO_EV on authentic DE22EV bus.
+        byte[] garbage0x29 = new byte[] { 0x3F, 0x1D, 0x00, 0x00, (byte) 0x8E, 0x6F, 0x69, 0x00 };
+        CanSignals autoSwitch = new CanSignals(VehicleProfile.NIRO_EV, true);
+        for (int i = 0; i < 3; i++) {
+            check(autoSwitch.profile() == VehicleProfile.NIRO_EV, "still NIRO_EV before 3rd full evidence packet");
+            autoSwitch.onRecord(0x29, garbage0x29, 0, garbage0x29.length, 100L + i * 85L);
+            autoSwitch.onRecord(0x53, sasNeg, 0, sasNeg.length, 101L + i * 85L);
+            autoSwitch.onRecord(0x6E, whl5k, 0, whl5k.length, 102L + i * 85L);
+        }
+        check(autoSwitch.profile() == VehicleProfile.IKPE2, "auto-detect switched to IKPE2 after 3 bad 0x29 + good 0x6E/0x53");
+
+        CanSignals stayNiro = new CanSignals(VehicleProfile.NIRO_EV, true);
+        byte[] validNiro0x29 = new byte[] { 0x40, 0x00, 0x40, 0x00, 0x40, 0x00, 0x40, 0x00 };
+        for (int i = 0; i < 5; i++) {
+            stayNiro.onRecord(0x29, validNiro0x29, 0, validNiro0x29.length, 100L + i * 85L);
+            stayNiro.onRecord(0x6E, whl5k, 0, whl5k.length, 101L + i * 85L);
+            stayNiro.onRecord(0x53, sasNeg, 0, sasNeg.length, 102L + i * 85L);
+        }
+        check(stayNiro.profile() == VehicleProfile.NIRO_EV, "valid 0x29 keeps NIRO_EV locked");
+
+        System.out.println("HostTests: VehicleProfile & IKPE2 CAN decoding OK");
     }
 }

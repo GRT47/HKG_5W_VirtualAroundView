@@ -3,10 +3,12 @@ package dev.hkgvav.probe;
 import java.util.Locale;
 
 /**
- * Decodes Niro EV (DE22EV, Can2A20EVMessage) HSCAN records relevant to odometry and parking.
+ * Decodes HSCAN records relevant to odometry and parking according to the active VehicleProfile
+ * (with optional zero-alloc runtime auto-detection fallback for IKPE2/tcc803x vehicles).
  * Pure Java so it can be unit-tested on the host without Android dependencies.
  */
 public final class CanSignals implements HscanFramer.RecordListener {
+    // Canonical internal signal IDs dispatched to TelemetrySink regardless of wire fn code.
     public static final int FN_EV_CP2 = 0x11;
     public static final int FN_VCU1 = 0x21;
     public static final int FN_WHL_SPD11 = 0x29;
@@ -19,6 +21,7 @@ public final class CanSignals implements HscanFramer.RecordListener {
     }
 
     public static final class Snapshot {
+        public int rawFn = -1;
         public int gear = -1;
         public int ready = -1;
         public double whlFl = Double.NaN;
@@ -35,6 +38,13 @@ public final class CanSignals implements HscanFramer.RecordListener {
     private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
     private static final String ZERO_PAS11_HEX = "00000000";
 
+    private VehicleProfile profile;
+    private final boolean autoDetect;
+    private final Snapshot probeSnap = new Snapshot();
+    private int autoNiroBadWhl;
+    private int autoIkpeGoodWhl;
+    private int autoIkpeGoodSas;
+
     private final Snapshot current = new Snapshot();
     private final Snapshot sinkSnap = new Snapshot();
     private final long[] fnCounts = new long[256];
@@ -46,6 +56,52 @@ public final class CanSignals implements HscanFramer.RecordListener {
     private double whlMax = Double.NEGATIVE_INFINITY;
     private double sasMin = Double.POSITIVE_INFINITY;
     private double sasMax = Double.NEGATIVE_INFINITY;
+
+    public CanSignals() {
+        this(VehicleProfile.NIRO_EV, false);
+    }
+
+    public CanSignals(VehicleProfile initialProfile, boolean autoDetect) {
+        this.profile = (initialProfile != null) ? initialProfile : VehicleProfile.NIRO_EV;
+        this.autoDetect = autoDetect;
+    }
+
+    public synchronized VehicleProfile profile() {
+        return profile;
+    }
+
+    public synchronized void setProfile(VehicleProfile p) {
+        if (p == null || p == this.profile) {
+            return;
+        }
+        switchProfileLocked(p);
+    }
+
+    private void switchProfileLocked(VehicleProfile next) {
+        this.profile = next;
+        this.autoNiroBadWhl = 0;
+        this.autoIkpeGoodWhl = 0;
+        this.autoIkpeGoodSas = 0;
+        this.current.rawFn = -1;
+        this.current.gear = -1;
+        this.current.ready = -1;
+        this.current.whlFl = Double.NaN;
+        this.current.whlFr = Double.NaN;
+        this.current.whlRl = Double.NaN;
+        this.current.whlRr = Double.NaN;
+        this.current.sasDeg = Double.NaN;
+        this.current.sasSpd = -1;
+        this.current.evSpeedKph = Double.NaN;
+        this.current.brakeBar = Double.NaN;
+        this.current.pas11Hex = "";
+        this.whlMin = Double.POSITIVE_INFINITY;
+        this.whlMax = Double.NEGATIVE_INFINITY;
+        this.sasMin = Double.POSITIVE_INFINITY;
+        this.sasMax = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < seenGear.length; i++) {
+            seenGear[i] = false;
+        }
+    }
 
     public synchronized void setSink(TelemetrySink sink) {
         this.sink = sink;
@@ -69,67 +125,94 @@ public final class CanSignals implements HscanFramer.RecordListener {
             fnNonZero[fn]++;
         }
 
-        boolean relevant = false;
-        switch (fn) {
-            case FN_WHL_SPD11:
-                if (len >= 8) {
-                    current.whlFl = decodeWhl(buf, off);
-                    current.whlFr = decodeWhl(buf, off + 2);
-                    current.whlRl = decodeWhl(buf, off + 4);
-                    current.whlRr = decodeWhl(buf, off + 6);
-                    updateWhlBounds(current.whlFl);
-                    updateWhlBounds(current.whlFr);
-                    updateWhlBounds(current.whlRl);
-                    updateWhlBounds(current.whlRr);
-                    relevant = true;
+        if (autoDetect && profile == VehicleProfile.NIRO_EV) {
+            if (fn == VehicleProfile.NIRO_EV.fnWhlSpd11 && len >= 8) {
+                probeSnap.whlFl = decodeWhl(buf, off);
+                probeSnap.whlFr = decodeWhl(buf, off + 2);
+                probeSnap.whlRl = decodeWhl(buf, off + 4);
+                probeSnap.whlRr = decodeWhl(buf, off + 6);
+                if (!OdometryTracker.isWheelSamplePlausible(probeSnap)) {
+                    autoNiroBadWhl++;
+                } else {
+                    autoNiroBadWhl = 0;
                 }
-                break;
-            case FN_SAS11:
-                if (len >= 5) {
-                    int raw = (buf[off] & 0xFF) | ((buf[off + 1] & 0xFF) << 8);
-                    if ((raw & 0x8000) != 0) {
-                        raw -= 0x10000;
-                    }
-                    current.sasDeg = raw * 0.1;
-                    current.sasSpd = (buf[off + 2] & 0xFF) * 4;
-                    if (current.sasDeg < sasMin) sasMin = current.sasDeg;
-                    if (current.sasDeg > sasMax) sasMax = current.sasDeg;
-                    relevant = true;
+            } else if (fn == VehicleProfile.IKPE2.fnWhlSpd11 && len >= 8) {
+                probeSnap.whlFl = decodeWhl(buf, off);
+                probeSnap.whlFr = decodeWhl(buf, off + 2);
+                probeSnap.whlRl = decodeWhl(buf, off + 4);
+                probeSnap.whlRr = decodeWhl(buf, off + 6);
+                if (OdometryTracker.isWheelSamplePlausible(probeSnap)) {
+                    autoIkpeGoodWhl++;
                 }
-                break;
-            case FN_VCU1:
-                if (len >= 6) {
-                    current.gear = (buf[off + 1] >> 3) & 0x0F;
-                    current.ready = (buf[off + 5] >> 5) & 1;
-                    seenGear[current.gear & 0x0F] = true;
-                    relevant = true;
+            } else if (fn == VehicleProfile.IKPE2.fnSas11 && len >= 5) {
+                if ((buf[off + 3] & 0xFF) == 0x07) {
+                    autoIkpeGoodSas++;
                 }
-                break;
-            case FN_EV_CP2:
-                if (len >= 2) {
-                    int raw = (buf[off] & 0xFF) | ((buf[off + 1] & 0x01) << 8);
-                    current.evSpeedKph = (raw == 511) ? Double.NaN : (raw * 0.5);
-                    relevant = true;
-                }
-                break;
-            case FN_ESP12:
-                if (len >= 5) {
-                    int raw = ((buf[off + 4] & 0x3F) << 6) | ((buf[off + 3] & 0xFF) >> 2);
-                    current.brakeBar = (raw == 4095) ? Double.NaN : (raw * 0.1);
-                    relevant = true;
-                }
-                break;
-            case FN_PAS11:
-                current.pas11Hex = (!nz && len == 4) ? ZERO_PAS11_HEX : toHex(buf, off, len);
-                relevant = true;
-                break;
-            default:
-                break;
+            }
+            if (autoNiroBadWhl >= OdometryTracker.CAN_INCOMPAT_THRESHOLD
+                    && autoIkpeGoodWhl >= 3
+                    && autoIkpeGoodSas >= 3) {
+                switchProfileLocked(VehicleProfile.IKPE2);
+            }
         }
 
-        if (relevant && sink != null) {
+        int canonicalFn = -1;
+        if (fn == profile.fnWhlSpd11) {
+            if (len >= 8) {
+                current.whlFl = decodeWhl(buf, off);
+                current.whlFr = decodeWhl(buf, off + 2);
+                current.whlRl = decodeWhl(buf, off + 4);
+                current.whlRr = decodeWhl(buf, off + 6);
+                updateWhlBounds(current.whlFl);
+                updateWhlBounds(current.whlFr);
+                updateWhlBounds(current.whlRl);
+                updateWhlBounds(current.whlRr);
+                canonicalFn = FN_WHL_SPD11;
+            }
+        } else if (fn == profile.fnSas11) {
+            if (len >= 5) {
+                int raw = (buf[off] & 0xFF) | ((buf[off + 1] & 0xFF) << 8);
+                if ((raw & 0x8000) != 0) {
+                    raw -= 0x10000;
+                }
+                current.sasDeg = raw * 0.1;
+                current.sasSpd = (buf[off + 2] & 0xFF) * 4;
+                if (current.sasDeg < sasMin) sasMin = current.sasDeg;
+                if (current.sasDeg > sasMax) sasMax = current.sasDeg;
+                canonicalFn = FN_SAS11;
+            }
+        } else if (fn == profile.fnGear) {
+            int g = profile.decodeGear(fn, buf, off, len);
+            if (g >= 0) {
+                current.gear = g;
+                int r = profile.decodeReady(fn, buf, off, len);
+                if (r >= 0) {
+                    current.ready = r;
+                }
+                seenGear[g & 0x0F] = true;
+                canonicalFn = FN_VCU1;
+            }
+        } else if (profile.fnSpeed >= 0 && fn == profile.fnSpeed) {
+            if (len >= 2) {
+                int raw = (buf[off] & 0xFF) | ((buf[off + 1] & 0x01) << 8);
+                current.evSpeedKph = (raw == 511) ? Double.NaN : (raw * 0.5);
+                canonicalFn = FN_EV_CP2;
+            }
+        } else if (profile.fnEsp12 >= 0 && fn == profile.fnEsp12) {
+            if (len >= 5) {
+                int raw = ((buf[off + 4] & 0x3F) << 6) | ((buf[off + 3] & 0xFF) >> 2);
+                current.brakeBar = (raw == 4095) ? Double.NaN : (raw * 0.1);
+                canonicalFn = FN_ESP12;
+            }
+        } else if (profile.fnPas11 >= 0 && fn == profile.fnPas11) {
+            current.pas11Hex = (!nz && len == 4) ? ZERO_PAS11_HEX : toHex(buf, off, len);
+            canonicalFn = FN_PAS11;
+        }
+
+        if (canonicalFn >= 0 && sink != null) {
+            current.rawFn = fn;
             copyInto(sinkSnap);
-            sink.onRelevantRecord(fn, sinkSnap, tMs);
+            sink.onRelevantRecord(canonicalFn, sinkSnap, tMs);
         }
     }
 
@@ -156,6 +239,7 @@ public final class CanSignals implements HscanFramer.RecordListener {
     }
 
     private void copyInto(Snapshot s) {
+        s.rawFn = current.rawFn;
         s.gear = current.gear;
         s.ready = current.ready;
         s.whlFl = current.whlFl;
@@ -195,15 +279,20 @@ public final class CanSignals implements HscanFramer.RecordListener {
 
     public synchronized String summaryText() {
         StringBuilder sb = new StringBuilder();
+        sb.append("can_profile=").append(profile.id).append('\n');
+        int fnWhl = profile.fnWhlSpd11;
+        int fnSas = profile.fnSas11;
+        int fnG = profile.fnGear;
         sb.append(String.format(Locale.US,
-                "WHL_SPD11(0x29): count=%d nz=%d range=[%.3f, %.3f] kph\n",
-                fnCounts[FN_WHL_SPD11], fnNonZero[FN_WHL_SPD11], whlMinKph(), whlMaxKph()));
+                "WHL_SPD11(0x%02X): count=%d nz=%d range=[%.3f, %.3f] kph\n",
+                fnWhl, fnCounts[fnWhl], fnNonZero[fnWhl], whlMinKph(), whlMaxKph()));
         sb.append(String.format(Locale.US,
-                "SAS11(0x46):     count=%d nz=%d range=[%.1f, %.1f] deg\n",
-                fnCounts[FN_SAS11], fnNonZero[FN_SAS11], sasMinDeg(), sasMaxDeg()));
+                "SAS11(0x%02X):     count=%d nz=%d range=[%.1f, %.1f] deg\n",
+                fnSas, fnCounts[fnSas], fnNonZero[fnSas], sasMinDeg(), sasMaxDeg()));
         sb.append(String.format(Locale.US,
-                "VCU1(0x21):      count=%d nz=%d gears=",
-                fnCounts[FN_VCU1], fnNonZero[FN_VCU1]));
+                "%s(0x%02X):      count=%d nz=%d gears=",
+                (profile == VehicleProfile.NIRO_EV) ? "VCU1" : "GEAR",
+                fnG, fnCounts[fnG], fnNonZero[fnG]));
         boolean anyGear = false;
         for (int g = 0; g < 16; g++) {
             if (seenGear[g]) {
@@ -214,15 +303,21 @@ public final class CanSignals implements HscanFramer.RecordListener {
         }
         if (!anyGear) sb.append("none");
         sb.append('\n');
-        sb.append(String.format(Locale.US,
-                "ESP12(0x3E):     count=%d nz=%d\n",
-                fnCounts[FN_ESP12], fnNonZero[FN_ESP12]));
-        sb.append(String.format(Locale.US,
-                "PAS11(0x3B):     count=%d nz=%d last=%s\n",
-                fnCounts[FN_PAS11], fnNonZero[FN_PAS11], current.pas11Hex));
-        sb.append(String.format(Locale.US,
-                "EV_CP2(0x11):    count=%d nz=%d\n",
-                fnCounts[FN_EV_CP2], fnNonZero[FN_EV_CP2]));
+        if (profile.fnEsp12 >= 0) {
+            sb.append(String.format(Locale.US,
+                    "ESP12(0x%02X):     count=%d nz=%d\n",
+                    profile.fnEsp12, fnCounts[profile.fnEsp12], fnNonZero[profile.fnEsp12]));
+        }
+        if (profile.fnPas11 >= 0) {
+            sb.append(String.format(Locale.US,
+                    "PAS11(0x%02X):     count=%d nz=%d last=%s\n",
+                    profile.fnPas11, fnCounts[profile.fnPas11], fnNonZero[profile.fnPas11], current.pas11Hex));
+        }
+        if (profile.fnSpeed >= 0) {
+            sb.append(String.format(Locale.US,
+                    "EV_CP2(0x%02X):    count=%d nz=%d\n",
+                    profile.fnSpeed, fnCounts[profile.fnSpeed], fnNonZero[profile.fnSpeed]));
+        }
         sb.append("Active fn codes:");
         for (int fn = 0; fn < 256; fn++) {
             if (fnCounts[fn] > 0) {

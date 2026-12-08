@@ -1,4 +1,4 @@
-# HKG Virtual Around View (`vav-probe` v0.5.14)
+# HKG Virtual Around View (`vav-probe` v0.5.15)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
@@ -13,7 +13,7 @@
 | [설치 · 빌드 · PC 도구](docs/install.md) | HMG-API / NEMESIS USB 설치, PowerShell 빌드, 오프라인 분석 도구 |
 | [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 24개 옵션 안내 |
 | [시뮬레이션 및 실차 검증](docs/simulation.md) | `v0.5.12` 실차 튜닝 분석, `v0.5.9` vs `v0.5.10` 실차 비교, BEV 모자이크·캘리브레이션 결과 |
-| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.14` 상세 변경사항 및 실차 성능 지표 |
+| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.15` 상세 변경사항 및 실차 성능 지표 |
 
 ---
 
@@ -25,16 +25,14 @@
 
 ---
 
-## 최신 버전 하이라이트 (`v0.5.14`)
+## 최신 버전 하이라이트 (`v0.5.15`)
 
+- **제네시스 G70 (`IKPE2` / `tcc803x`) 정식 CAN · 차량 제원 프로파일 & 런타임 자동 감지 (`VehicleProfile` + `CanSignals`)**:
+  - 실차 `hscan_mux` `2,183`패킷 분석으로 확정한 G70 전용 매핑(`0x6E` 4륜 휠속도, `0x53` 조향각 `±446°`, `0x5E` 기어 `P/D/N/R`)과 G70 차체 제원(`wheelbase=2.835 m` 등)을 탑재하고, 부팅 프로파일 선택 및 제로-할당 런타임 자동 전환을 지원합니다 (`DE22EV` 니로 EV 동작 100% 동일 유지).
 - **카메라 피치/요 기본 보정 & 4륜 아커만 조향비 학습 `v2` (`VavCalibration` + `VavMesh` + `OnlineSteerCalibrator`)**:
-  - 동적 피치 트림(`pitch_offset_deg`, 기본 `+2.0°`)과 요 트림 기본값(`yaw_offset_deg`, 기본 `-2.0°`)을 적용해 실차 사다리꼴 왜곡(`2.47 m → 2.50 m`)과 한쪽 번짐을 기본 설정에서 바로 해소했습니다 (`24`개 전체 설정 대시보드 지원).
-  - 4륜 아커만 정확해(`solveAckermannSteerDeg` · `EFFECTIVE_REAR_TRACK_M = 1.515`), `auto_cal.txt` `v=2` 마이그레이션, `1.50 kph` 브레이킹 게이트 및 Huber 클램프 EMA로 `steer_ratio=auto`가 실차 `13.27`로 안정 수렴합니다.
-- **주행 중 `R ↔ D` 롤링 변속 이중선(고스팅) 완화 (`OdometryTracker` + `VavGlRenderer`)**:
-  - 방향 불확실 구간 및 반전 직후 `2`프레임 FBO 퓨징 일시 정지, 반전 시 색상 버퍼를 유지한 `GL_DEPTH_BUFFER_BIT` 선택 초기화, `FUSE_MAX_ALPHA = 0.98` 및 `DEPTH_DECAY_PER_M = 0.065` 적용으로 빠른 변속 시 이중선 잔상을 억제합니다.
-- **`system_server` 무접촉 조기 핸드오버 + 타 차종(`IKPE2`/`tcc803x`) 안전장치 (`RearCameraHooks` + `OdometryTracker` + `SystemInspector`)**:
-  - `rearcamera` 프로세스 내 `CameraService` 조기 기동 및 `500 ms` 핸드오버 폴링으로 부팅 후 준비 시간을 단축합니다.
-  - 미지원 차종에서 잘못된 `WHL_SPD11` 수신(`3`회 연속 이상치) 시 오도메트리·월드 FBO 퓨징·`auto_cal`을 자동 동결하고 황색 HUD 경고(`CAN UNSUPPORTED (WHL ERR)`)를 띄우며, 플랫폼별 `preview_size=default` 자동 선택(`tcc897x`: `720x480` / HD 타 차종: 카메라 네이티브) 및 `tcc803x` `RearCamera` 리플렉션 호환을 적용했습니다 (`HostTests` **8,175 checks** 통과).
+  - 동적 피치 트림(`pitch_offset_deg`, 기본 `+2.0°`)과 요 트림 기본값(`yaw_offset_deg`, 기본 `-2.0°`)으로 사다리꼴 왜곡(`2.47 m → 2.50 m`)을 기본 설정에서 해소하고, 4륜 아커만 정확해(`solveAckermannSteerDeg`, `auto_cal.txt` `v=2`)로 실차 `sr=13.27`에 수렴합니다 (`24`개 설정 대시보드 지원).
+- **주행 중 `R ↔ D` 롤링 변속 이중선(고스팅) 완화 & `system_server` 무접촉 핸드오버 (`OdometryTracker` + `VavGlRenderer` + `RearCameraHooks`)**:
+  - 변속 불확실 구간/반전 직후 `2`프레임 FBO 퓨징 정지 + depth-only 클리어로 이중선 잔상을 억제하며, `rearcamera` 내 조기 `CameraService` 기동·`500 ms` 핸드오버 폴링·비정상 CAN 자동 동결 경고·`tcc803x` `RearCamera` 리플렉션 호환을 제공합니다.
 - **이전 주요 기반 (`v0.5.10 ~ v0.5.12`)**: `earlycamera` 핸드오버 보호 게이트, Mali-400 `windowSurface` 선행 대기(`drops=0`), `VavDashboard.apk` 내장 대시보드, USB `.mp4` 녹화(`512x192@10fps`, `10/10` 저장 성공).
 
 [전체 변경 이력 보기](docs/changelog.md) · [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)
@@ -78,9 +76,9 @@
 - 4개 세션 모두 직진 시 전/후륜 속도비 `vf/vr = 1.0000`으로 타이어 반경 오차가 `0%`이며, 풀락 선회(`|SAS| >= 400°`)에서 **윤거와 무관한 전/후륜 속도비 `vf/vr`**로 역산한 실제 조향비는 `13.30 / 13.18 / 13.34 / 13.31`(평균 **`13.28 ≈ 13.30`**)입니다.
 - 반면 에폭시 바닥 풀락 선회 시 **후륜 휠속도 차 `(RR-RL)/1.580`**는 회전율을 `4~5%` 작게(`13.60 ~ 13.95`, 유효 윤거 `~1.515m` 효과) 읽어, `auto` 모드가 조향비를 `13.5~13.6`으로 상향 학습했고 `wDiff 70%`(`_10.mp4`) 역시 속도 램프(`1.2~2.5 kph`) 초입 특성상 `45%` 대비 `-0.8°`만 부족회전 방향으로 당겼습니다.
 
-### 대시보드 기본 설정 (`v0.5.14` 반영 완료)
+### 대시보드 기본 설정 (`v0.5.15` 반영 완료)
 
-`v0.5.14`부터 아래 교정값이 **기본값으로 자동 적용**됩니다 (`steer_ratio=auto(v2)`, `yaw_offset_deg=-2.0°`, `pitch_offset_deg=+2.0°`, `wheel_diff_weight=45%`, `preview_size=default`).
+`v0.5.15`부터 아래 교정값이 **기본값으로 자동 적용**됩니다 (`steer_ratio=auto(v2)`, `yaw_offset_deg=-2.0°`, `pitch_offset_deg=+2.0°`, `wheel_diff_weight=45%`, `preview_size=default`).
 
 | 설정 항목 | 기본/권장값 | 이유 |
 |---|---|---|

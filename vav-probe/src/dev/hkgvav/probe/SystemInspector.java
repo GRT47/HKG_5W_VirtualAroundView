@@ -21,8 +21,24 @@ import java.util.Locale;
  */
 public final class SystemInspector {
     private static volatile String cachedBoardPlatform;
+    private static volatile String cachedBuildProduct;
 
     private SystemInspector() {
+    }
+
+    public static String buildProduct() {
+        String cached = cachedBuildProduct;
+        if (cached != null) {
+            return cached;
+        }
+        String prod = getProp("ro.build.product");
+        cached = (prod == null) ? "" : prod.trim();
+        cachedBuildProduct = cached;
+        return cached;
+    }
+
+    public static VehicleProfile detectVehicleProfile() {
+        return VehicleProfile.forDevice(buildProduct(), boardPlatform());
     }
 
     public static String boardPlatform() {
