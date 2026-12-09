@@ -29,7 +29,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     public static final class Config {
         public String captureMode = "vav_live_gl";
         public String previewSize = "default";
-        public VehicleProfile vehicleProfile = VehicleProfile.NIRO_EV;
+        public volatile VehicleProfile vehicleProfile = VehicleProfile.NIRO_EV;
         public String layoutMode = "split_1140_640";
         public String overlayLayer = "rear_camera";
         public int cameraLatencyMs = 60;
@@ -425,11 +425,11 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
             if (liveMode && !fallbackTriggered) {
                 String recPrefix = recordingActive ? "REC | " : "";
                 return String.format(Locale.US,
-                        "%sVAV 0.5.15 | A:%.0f R:%.0f D:%d | CAN UNSUPPORTED (WHL ERR)",
+                        "%sVAV 0.5.16 | A:%.0f R:%.0f D:%d | CAN UNSUPPORTED (WHL ERR)",
                         recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops());
             }
             return String.format(Locale.US,
-                    "VAV 0.5.15 %s | RX:%d SAVE:%d | CAN UNSUPPORTED (WHL ERR)",
+                    "VAV 0.5.16 %s | RX:%d SAVE:%d | CAN UNSUPPORTED (WHL ERR)",
                     shortModeTag(), rxFrames, savedFrames);
         }
         String gStr;
@@ -450,14 +450,14 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                     ? (cfg.steerAutoLearned ? "a" : "*")
                     : "";
             return String.format(Locale.US,
-                    "%sVAV 0.5.15 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f | SR:%.1f%s",
+                    "%sVAV 0.5.16 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f | SR:%.1f%s",
                     recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
                     perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph,
                     cfg.effectiveSteerRatio, srSuffix);
         }
         String modeTag = shortModeTag();
         return String.format(Locale.US,
-                "VAV 0.5.15 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
+                "VAV 0.5.16 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
                 modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
@@ -808,7 +808,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.15 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.16 Report ===\n");
         sb.append("vehicle_profile=").append(cfg.vehicleProfile.id)
                 .append(" (").append(cfg.vehicleProfile.displayName).append(")\n");
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');

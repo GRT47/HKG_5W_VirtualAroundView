@@ -91,6 +91,7 @@ public final class VavGlRenderer {
             + "attribute vec2 aCamUv;\n"
             + "attribute vec3 aMeta;\n"
             + "uniform vec4 uPoseBase;\n"   // wrappedBaseX, wrappedBaseY, cosPsi, sinPsi
+            + "uniform float uCamX;\n"
             + "uniform vec2 uCamYawCS;\n"
             + "uniform float uWorldSize;\n"
             + "uniform vec2 uTileOffset;\n"
@@ -99,9 +100,9 @@ public final class VavGlRenderer {
             + "varying vec2 vCamUv;\n"
             + "varying vec2 vMeta;\n"
             + "void main() {\n"
-            + "  float rx = aVehPos.x + 0.8662;\n"
+            + "  float rx = aVehPos.x - uCamX;\n"
             + "  float ry = aVehPos.y;\n"
-            + "  float vx = -0.8662 + uCamYawCS.x * rx - uCamYawCS.y * ry;\n"
+            + "  float vx = uCamX + uCamYawCS.x * rx - uCamYawCS.y * ry;\n"
             + "  float vy = uCamYawCS.y * rx + uCamYawCS.x * ry;\n"
             + "  float wx = uPoseBase.x + uPoseBase.z * vx - uPoseBase.w * vy;\n"
             + "  float wy = uPoseBase.y + uPoseBase.w * vx + uPoseBase.z * vy;\n"
@@ -187,14 +188,15 @@ public final class VavGlRenderer {
             + "attribute vec2 aCamUv;\n"
             + "attribute float aAlpha;\n"
             + "uniform mat4 uTexMatrix;\n"
+            + "uniform float uCamX;\n"
             + "uniform vec2 uCamYawCS;\n"
             + "varying vec2 vCamUv;\n"
             + "varying float vAlpha;\n"
             + "void main() {\n"
             + "  float xv = -3.8 + 0.5 * (aPos.y + 1.0) * 9.0;\n"
             + "  float yv = -aPos.x * 4.0;\n"
-            + "  float rx = xv + 0.8662;\n"
-            + "  float vx = -0.8662 + uCamYawCS.x * rx - uCamYawCS.y * yv;\n"
+            + "  float rx = xv - uCamX;\n"
+            + "  float vx = uCamX + uCamYawCS.x * rx - uCamYawCS.y * yv;\n"
             + "  float vy = uCamYawCS.y * rx + uCamYawCS.x * yv;\n"
             + "  float outX = -vy / 4.0;\n"
             + "  float outY = 2.0 * ((vx + 3.8) / 9.0) - 1.0;\n"
@@ -350,6 +352,7 @@ public final class VavGlRenderer {
 
     private VavMesh mesh;
     private int uploadedPitchKey = Integer.MIN_VALUE;
+    private VehicleProfile uploadedMeshProfile;
     private VehicleProfile uploadedCarProfile;
     private FloatBuffer fullQuadBuf;
     private FloatBuffer spriteQuadBuf;
@@ -370,13 +373,13 @@ public final class VavGlRenderer {
     private int liveAPos, liveATex, liveUMat, liveUCrop, liveUSCam;
 
     private int progFuse;
-    private int fuseAVeh, fuseACamUv, fuseAMeta, fuseUPoseBase, fuseUCamYawCS, fuseUWorldSize, fuseUTileOff, fuseUTexMat, fuseUDepthBias, fuseUSCam, fuseUSteps;
+    private int fuseAVeh, fuseACamUv, fuseAMeta, fuseUPoseBase, fuseUCamX, fuseUCamYawCS, fuseUWorldSize, fuseUTileOff, fuseUTexMat, fuseUDepthBias, fuseUSCam, fuseUSteps;
 
     private int progVavBg;
     private int bgAPos, bgATex, bgUPoseBase, bgUWorldSize, bgUSWorld;
 
     private int progWedge;
-    private int wdgAPos, wdgACamUv, wdgAAlpha, wdgUTexMat, wdgUCamYawCS, wdgUSCam, wdgUSteps, wdgUInpaint;
+    private int wdgAPos, wdgACamUv, wdgAAlpha, wdgUTexMat, wdgUCamX, wdgUCamYawCS, wdgUSCam, wdgUSteps, wdgUInpaint;
 
     private int progSprite;
     private int sprAPos, sprATex, sprUSTex;
@@ -568,6 +571,7 @@ public final class VavGlRenderer {
         this.resetPending = true;
         this.hasLatchedFrame = false;
         this.uploadedPitchKey = Integer.MIN_VALUE;
+        this.uploadedMeshProfile = null;
         this.uploadedCarProfile = null;
         this.pendingDepthClearOnReversal = false;
     }
@@ -591,14 +595,16 @@ public final class VavGlRenderer {
         if (height > 0) viewH = height;
     }
 
-    private void ensureMeshForPitch(double pitchOffsetDeg) {
+    private void ensureMeshForProfileAndPitch(VehicleProfile vp, double pitchOffsetDeg) {
+        if (vp == null) vp = VehicleProfile.NIRO_EV;
         double clamped = Math.max(-4.0, Math.min(4.0, pitchOffsetDeg));
         int key = (int) Math.round(clamped * 10.0);
-        if (mesh != null && key == uploadedPitchKey && fuseVertBuf != null && wedgeVertBuf != null) {
+        if (mesh != null && vp == uploadedMeshProfile && key == uploadedPitchKey
+                && fuseVertBuf != null && wedgeVertBuf != null) {
             return;
         }
-        boolean changed = (uploadedPitchKey != Integer.MIN_VALUE && key != uploadedPitchKey);
-        mesh = VavMesh.forPitchOffset(key / 10.0);
+        boolean changed = (uploadedPitchKey != Integer.MIN_VALUE && (key != uploadedPitchKey || vp != uploadedMeshProfile));
+        mesh = VavMesh.forProfileAndPitch(vp, key / 10.0);
         cornerXv[0] = mesh.fuse.minXv; cornerYv[0] = mesh.fuse.minYv;
         cornerXv[1] = mesh.fuse.maxXv; cornerYv[1] = mesh.fuse.minYv;
         cornerXv[2] = mesh.fuse.minXv; cornerYv[2] = mesh.fuse.maxYv;
@@ -610,6 +616,7 @@ public final class VavGlRenderer {
         if (gridBuf == null) {
             gridBuf = makeFloatBuffer(mesh.gridLines);
         }
+        uploadedMeshProfile = vp;
         uploadedPitchKey = key;
         if (changed) {
             lastMinCx = Integer.MIN_VALUE;
@@ -658,8 +665,9 @@ public final class VavGlRenderer {
 
     public void initGlResourcesOnGlThread(Context appCtx, ProbeSession sess) {
         Context effectiveCtx = (appCtx != null) ? appCtx : this.ctx;
-        ensureMeshForPitch(sess != null ? sess.config().pitchOffsetDeg : VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
-        ensureCarQuads(sess != null ? sess.config().vehicleProfile : VehicleProfile.NIRO_EV);
+        VehicleProfile initVp = (sess != null) ? sess.config().vehicleProfile : SystemInspector.detectVehicleProfile();
+        ensureMeshForProfileAndPitch(initVp, sess != null ? sess.config().pitchOffsetDeg : VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
+        ensureCarQuads(initVp);
 
         fullQuadBuf = makeFloatBuffer(FULL_QUAD);
         arcBuf = makeFloatBuffer(arcVerts);
@@ -796,8 +804,9 @@ public final class VavGlRenderer {
 
         long drawStartNs = System.nanoTime();
         ProbeSession sess = this.session;
-        ensureMeshForPitch(sess != null ? sess.config().pitchOffsetDeg : VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
-        ensureCarQuads(sess != null ? sess.config().vehicleProfile : VehicleProfile.NIRO_EV);
+        VehicleProfile activeVp = (sess != null) ? sess.config().vehicleProfile : VehicleProfile.NIRO_EV;
+        ensureMeshForProfileAndPitch(activeVp, sess != null ? sess.config().pitchOffsetDeg : VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
+        ensureCarQuads(activeVp);
         OdometryTracker odom = this.odometry;
         PerfMetrics perf = (sess != null) ? sess.perf() : null;
 
@@ -1145,6 +1154,8 @@ public final class VavGlRenderer {
         GLES20.glUniform1i(fuseUSCam, 0);
         GLES20.glUniformMatrix4fv(fuseUTexMat, 1, false, texMat, 0);
         GLES20.glUniform4f(fuseUPoseBase, baseX, baseY, (float) cs, (float) sn);
+        float camX = (mesh != null && mesh.vehicleProfile != null) ? mesh.vehicleProfile.camX : VavCalibration.CAM_X;
+        GLES20.glUniform1f(fuseUCamX, camX);
         double yawRad = Math.toRadians(session != null ? session.config().yawOffsetDeg : 0.0);
         GLES20.glUniform2f(fuseUCamYawCS, (float) Math.cos(yawRad), (float) Math.sin(yawRad));
         GLES20.glUniform1f(fuseUWorldSize, WORLD_SIZE_M);
@@ -1292,6 +1303,8 @@ public final class VavGlRenderer {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
         GLES20.glUniform1i(wdgUSCam, 0);
         GLES20.glUniformMatrix4fv(wdgUTexMat, 1, false, texMat, 0);
+        float camX = (mesh != null && mesh.vehicleProfile != null) ? mesh.vehicleProfile.camX : VavCalibration.CAM_X;
+        GLES20.glUniform1f(wdgUCamX, camX);
         double yawRad = Math.toRadians(session != null ? session.config().yawOffsetDeg : 0.0);
         GLES20.glUniform2f(wdgUCamYawCS, (float) Math.cos(yawRad), (float) Math.sin(yawRad));
         float dxN = 4.2f / 720.0f;
@@ -1456,7 +1469,7 @@ public final class VavGlRenderer {
             return;
         }
         boolean warn = (session != null && session.odometry().isCanIncompatible());
-        String text = session != null ? session.hudLine() : "VAV 0.5.15";
+        String text = session != null ? session.hudLine() : "VAV 0.5.16";
         if (text.equals(lastHudText) && warn == lastHudWarn && lastHudUploadMs > 0L) {
             return;
         }
@@ -1521,6 +1534,7 @@ public final class VavGlRenderer {
         fuseACamUv = GLES20.glGetAttribLocation(progFuse, "aCamUv");
         fuseAMeta = GLES20.glGetAttribLocation(progFuse, "aMeta");
         fuseUPoseBase = GLES20.glGetUniformLocation(progFuse, "uPoseBase");
+        fuseUCamX = GLES20.glGetUniformLocation(progFuse, "uCamX");
         fuseUCamYawCS = GLES20.glGetUniformLocation(progFuse, "uCamYawCS");
         fuseUWorldSize = GLES20.glGetUniformLocation(progFuse, "uWorldSize");
         fuseUTileOff = GLES20.glGetUniformLocation(progFuse, "uTileOffset");
@@ -1541,6 +1555,7 @@ public final class VavGlRenderer {
         wdgACamUv = GLES20.glGetAttribLocation(progWedge, "aCamUv");
         wdgAAlpha = GLES20.glGetAttribLocation(progWedge, "aAlpha");
         wdgUTexMat = GLES20.glGetUniformLocation(progWedge, "uTexMatrix");
+        wdgUCamX = GLES20.glGetUniformLocation(progWedge, "uCamX");
         wdgUCamYawCS = GLES20.glGetUniformLocation(progWedge, "uCamYawCS");
         wdgUSCam = GLES20.glGetUniformLocation(progWedge, "sCam");
         wdgUSteps = GLES20.glGetUniformLocation(progWedge, "uSteps");
@@ -1672,7 +1687,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.15";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.16";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

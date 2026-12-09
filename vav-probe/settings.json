@@ -39,7 +39,7 @@
       "default": "default",
       "title": "Camera resolution",
       "options": [
-        { "value": "default", "title": "Auto (tcc897x: 720x480 / HD: Camera Native)" },
+        { "value": "default", "title": "Auto (tcc897x: 720x480 / tcc803x: 1280x720)" },
         { "value": "720x480", "title": "720x480 (NTSC)" },
         { "value": "640x480", "title": "640x480 (VGA)" },
         { "value": "1280x720", "title": "1280x720 (HD)" }

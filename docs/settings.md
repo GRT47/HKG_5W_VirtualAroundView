@@ -13,7 +13,7 @@
 | `capture_mode` | `vav_live_gl` | 동작 모드 (`vav_live_gl` 권장, `camera_api_replace`, `rearcam_id1_gl`, `telemetry_only`) |
 | `layout_mode` | `split_1140_640` | 분할화면 레이아웃 (`split_1140_640`: `1140x720 + 640x720` 좌측 순정 버튼 유지 / `fullscreen_split`: `1280x720 + 640x720` 전체화면) |
 | `overlay_layer` | `rear_camera` | 윈도우 레이어 (`rear_camera` + `SplitScreenGuard` 권장 / `above_split`: `2045`/`2046` 시도 후 `2035` 폴백) |
-| `preview_size` | `default` | 카메라 해상도 (`default`: `tcc897x`는 `720x480`, HD 타 차종은 카메라 네이티브 자동 / 수동 `720x480`, `640x480`, `1280x720`) |
+| `preview_size` | `default` | 카메라 해상도 (`default`: `tcc897x`는 `720x480`, `tcc803x`는 `1280x720` 자동 / 수동 `720x480`, `640x480`, `1280x720`) |
 | `preview_format` | `default` | 카메라 픽셀 포맷 (`default`/`yuy2`: YUY2 권장 / `nv21`, `yv12`: Gen5W 화면 깨짐 진단 전용) |
 | `show_hud_badge` | `true` | 라이브 FPS / 기어 / 속도 / 조향각 및 P1 계측(`A/R/D/F/N`) GL HUD 배지 표시 |
 

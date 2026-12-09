@@ -88,13 +88,21 @@ public final class VavCalibration {
      * Projects ground point (xVeh, yVeh, Z=0) with an interactive pitch trim offset in degrees.
      */
     public static boolean projectGroundToImage(double xVeh, double yVeh, double pitchOffsetDeg, double[] outUv) {
-        double dx = -(xVeh - CAM_X);
-        double dy = -yVeh;
-        double dz = CAM_Z;
+        return projectGroundToImage(VehicleProfile.NIRO_EV, xVeh, yVeh, pitchOffsetDeg, outUv);
+    }
 
-        double yaw = Math.toRadians(YAW_DEG);
-        double pitch = Math.toRadians(PITCH_DEG + pitchOffsetDeg);
-        double roll = Math.toRadians(ROLL_DEG);
+    /**
+     * Projects ground point (xVeh, yVeh, Z=0) for a specific vehicle optical profile and pitch trim.
+     */
+    public static boolean projectGroundToImage(VehicleProfile vp, double xVeh, double yVeh, double pitchOffsetDeg, double[] outUv) {
+        VehicleProfile p = (vp != null) ? vp : VehicleProfile.NIRO_EV;
+        double dx = -(xVeh - p.camX);
+        double dy = -yVeh;
+        double dz = p.camZ;
+
+        double yaw = Math.toRadians(p.yawDeg);
+        double pitch = Math.toRadians(p.pitchDeg + pitchOffsetDeg);
+        double roll = Math.toRadians(p.rollDeg);
 
         double cy = Math.cos(yaw);
         double sy = Math.sin(yaw);
@@ -123,19 +131,20 @@ public final class VavCalibration {
         double r = Math.hypot(xn, yn);
         double th = Math.atan(r);
         double t2 = th * th;
-        double thd = th * (1.0 + K1 * t2 + K2 * t2 * t2);
+        double thd = th * (1.0 + p.k1 * t2 + p.k2 * t2 * t2);
         double sc = r > 1e-8 ? (thd / r) : 1.0;
 
-        outUv[0] = CX + FX * sc * xn;
-        outUv[1] = CY + FY * sc * yn;
+        outUv[0] = p.cx + p.fx * sc * xn;
+        outUv[1] = p.cy + p.fy * sc * yn;
         return true;
     }
 
     /**
      * Resolves configured preview_size against head-unit platform.
      * On tcc897x (Niro EV), "default" maps to native analog NTSC 720x480 because Camera(0) HAL
-     * defaults to 1280x720; on other platforms (e.g. tcc803x HD cameras), "default" returns null
-     * so the camera keeps its own HAL native default resolution.
+     * defaults to 1280x720; on tcc803x (Genesis G70 etc.), "default" explicitly resolves to 1280x720
+     * because the tcc803x HAL default 720x480 outputs stride-corrupted YUV422 stripes; on unknown
+     * platforms, "default" returns null so the camera keeps its own HAL native default resolution.
      */
     public static int[] resolvePreviewSize(String prefSize, String boardPlatform) {
         String s = (prefSize == null) ? "" : prefSize.trim().toLowerCase(Locale.US);
@@ -151,8 +160,12 @@ public final class VavCalibration {
         if ("720x480".equals(s)) {
             return new int[] { 720, 480 };
         }
-        if (boardPlatform != null && boardPlatform.toLowerCase(Locale.US).contains("tcc897")) {
+        String plat = (boardPlatform == null) ? "" : boardPlatform.toLowerCase(Locale.US);
+        if (plat.contains("tcc897")) {
             return new int[] { 720, 480 };
+        }
+        if (plat.contains("tcc803")) {
+            return new int[] { 1280, 720 };
         }
         return null;
     }

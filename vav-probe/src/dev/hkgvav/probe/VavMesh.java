@@ -57,9 +57,11 @@ public final class VavMesh {
     }
 
     private static volatile VavMesh zeroInstance;
+    private static VehicleProfile cachedProfile;
     private static int cachedPitchKey = Integer.MIN_VALUE;
     private static VavMesh cachedPitchMesh;
 
+    public final VehicleProfile vehicleProfile;
     public final float pitchOffsetDeg;
     public final FuseMesh fuse;
     public final WedgeMesh wedge;
@@ -67,36 +69,43 @@ public final class VavMesh {
     public final int gridVertexCount;
 
     public static synchronized VavMesh get() {
-        return forPitchOffset(0.0);
+        return forProfileAndPitch(VehicleProfile.NIRO_EV, 0.0);
     }
 
     public static synchronized VavMesh forPitchOffset(double pitchOffsetDeg) {
+        return forProfileAndPitch(VehicleProfile.NIRO_EV, pitchOffsetDeg);
+    }
+
+    public static synchronized VavMesh forProfileAndPitch(VehicleProfile vp, double pitchOffsetDeg) {
+        VehicleProfile p = (vp != null) ? vp : VehicleProfile.NIRO_EV;
         double clamped = clamp(pitchOffsetDeg, -4.0, 4.0);
         int key = (int) Math.round(clamped * 10.0);
-        if (key == 0) {
+        if (p == VehicleProfile.NIRO_EV && key == 0) {
             if (zeroInstance == null) {
-                zeroInstance = new VavMesh(0.0);
+                zeroInstance = new VavMesh(p, 0.0);
             }
             return zeroInstance;
         }
-        if (cachedPitchMesh != null && cachedPitchKey == key) {
+        if (cachedPitchMesh != null && cachedProfile == p && cachedPitchKey == key) {
             return cachedPitchMesh;
         }
-        VavMesh built = new VavMesh(key / 10.0);
+        VavMesh built = new VavMesh(p, key / 10.0);
+        cachedProfile = p;
         cachedPitchKey = key;
         cachedPitchMesh = built;
         return built;
     }
 
-    private VavMesh(double pitchOffsetDeg) {
+    private VavMesh(VehicleProfile vp, double pitchOffsetDeg) {
+        this.vehicleProfile = vp;
         this.pitchOffsetDeg = (float) pitchOffsetDeg;
-        this.fuse = buildFuseMesh(pitchOffsetDeg);
-        this.wedge = buildWedgeMesh(pitchOffsetDeg);
+        this.fuse = buildFuseMesh(vp, pitchOffsetDeg);
+        this.wedge = buildWedgeMesh(vp, pitchOffsetDeg);
         this.gridLines = buildGridLines();
         this.gridVertexCount = this.gridLines.length / 2;
     }
 
-    private static FuseMesh buildFuseMesh(double pitchOffsetDeg) {
+    private static FuseMesh buildFuseMesh(VehicleProfile vp, double pitchOffsetDeg) {
         int rows = FUSE_NX + 1;
         int cols = FUSE_NY + 1;
         int vCount = rows * cols;
@@ -109,7 +118,7 @@ public final class VavMesh {
         for (int i = 0; i < rows; i++) {
             double t = (double) i / FUSE_NX;
             double dBeh = 0.16 + (2.05 - 0.16) * Math.pow(t, 1.65);
-            double xv = VavCalibration.CAM_X - dBeh;
+            double xv = vp.camX - dBeh;
             for (int j = 0; j < cols; j++) {
                 double ty = -1.0 + 2.0 * j / FUSE_NY;
                 double yv = 1.95 * (0.65 * ty + 0.35 * ty * ty * ty);
@@ -119,7 +128,7 @@ public final class VavMesh {
                 verts[base] = (float) xv;
                 verts[base + 1] = (float) yv;
 
-                if (VavCalibration.projectGroundToImage(xv, yv, pitchOffsetDeg, uv)) {
+                if (VavCalibration.projectGroundToImage(vp, xv, yv, pitchOffsetDeg, uv)) {
                     double uPx = uv[0];
                     double vPx = uv[1];
                     double uN = clamp(uPx / VavCalibration.IMG_W, 0.0, 1.0);
@@ -128,7 +137,7 @@ public final class VavMesh {
                     double bumperV = 620.0 + 22.0 * (1.0 - sx * sx);
                     double bumperMargin = bumperV - vPx;
 
-                    boolean inBounds = (uPx >= 24.0 && uPx <= 1255.0 && vPx >= 285.0);
+                    boolean inBounds = (uPx >= 24.0 && uPx <= 1255.0 && vPx >= vp.minVPx);
                     double nearFade = smoothstep(0.16, 0.34, dBeh);
                     double farFade = 1.0 - smoothstep(1.45, 2.00, dBeh);
                     double sideFade = 1.0 - smoothstep(1.25, 1.90, Math.abs(yv));
@@ -220,7 +229,7 @@ public final class VavMesh {
         return true;
     }
 
-    private static WedgeMesh buildWedgeMesh(double pitchOffsetDeg) {
+    private static WedgeMesh buildWedgeMesh(VehicleProfile vp, double pitchOffsetDeg) {
         int rows = WEDGE_NX + 1;
         int cols = WEDGE_NY + 1;
         int vCount = rows * cols;
@@ -231,7 +240,7 @@ public final class VavMesh {
         for (int i = 0; i < rows; i++) {
             double t = (double) i / WEDGE_NX;
             double dBeh = 0.18 + (0.90 - 0.18) * Math.pow(t, 1.4);
-            double xv = VavCalibration.CAM_X - dBeh;
+            double xv = vp.camX - dBeh;
             float ndcY = 2.0f * (float) ((xv - VAV_X_MIN) / (VAV_X_MAX - VAV_X_MIN)) - 1.0f;
 
             for (int j = 0; j < cols; j++) {
@@ -244,7 +253,7 @@ public final class VavMesh {
                 verts[base] = ndcX;
                 verts[base + 1] = ndcY;
 
-                if (VavCalibration.projectGroundToImage(xv, yv, pitchOffsetDeg, uv)) {
+                if (VavCalibration.projectGroundToImage(vp, xv, yv, pitchOffsetDeg, uv)) {
                     double uPx = uv[0];
                     double vPx = uv[1];
                     double uN = clamp(uPx / VavCalibration.IMG_W, 0.0, 1.0);
@@ -253,7 +262,7 @@ public final class VavMesh {
                     double bumperV = 620.0 + 22.0 * (1.0 - sx * sx);
                     double bumperMargin = bumperV - vPx;
 
-                    boolean inBounds = (uPx >= 28.0 && uPx <= 1252.0 && vPx >= 310.0 && bumperMargin > 0.0);
+                    boolean inBounds = (uPx >= 28.0 && uPx <= 1252.0 && vPx >= Math.max(310.0, vp.minVPx) && bumperMargin > 0.0);
                     double nearFade = smoothstep(0.18, 0.40, dBeh);
                     double farFade = 1.0 - smoothstep(0.48, 0.90, dBeh);
                     double sideFade = 1.0 - smoothstep(0.65, 1.18, Math.abs(yv));

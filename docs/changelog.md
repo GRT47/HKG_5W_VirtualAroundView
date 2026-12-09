@@ -4,6 +4,17 @@
 
 # 버전별 변경 이력
 
+## v0.5.16 — G70 (`tcc803x`) 자동 `1280x720` · USB 녹화 `-27` 완화/보존 · G70 초기 광학 프로파일 & `uCamX`
+
+- **`tcc803x` `preview_size=default`("자동") `1280x720` 명시 해결 ([VavCalibration.java](../vav-probe/src/dev/hkgvav/probe/VavCalibration.java))**:
+  - `tcc803x` HAL의 비설정 기본값(`720x480` `fmt=20`)이 YUV422 stride 가로줄 깨짐을 유발함을 실차 로그·스크린샷으로 확인해 `tcc803` 보드에서 `default`가 `1280x720`으로 해석되도록 수정했습니다 (`tcc897x`는 `720x480` 유지).
+- **USB `.mp4` 녹화 `SoftAVCEncoder -27` 완화 및 유효 클립 보존 ([RecordingPolicy.java](../vav-probe/src/dev/hkgvav/probe/RecordingPolicy.java) + [VavVideoRecorder.java](../vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java))**:
+  - KitKat `SoftAVCEncoder` 출력 버퍼 초과(`encoderStatus = -27`)를 억제하기 위해 SW 비트레이트를 하향(`900 → 550 kbps`, 폴백 `800 → 500`, 안전 `500 → 360`, 최소 `400 → 280 kbps`)하고, `muxer.stop()`이 정상 완료되어 재생 가능한 `.mp4` 클립은 중간 코덱 오류 시에도 폐기하지 않고 보존합니다(`partial=true err=...` 로그 병기).
+- **제네시스 G70 (`IKPE2`) 초기 카메라 광학 프로파일 & 셰이더 `uCamX` 분리 ([VehicleProfile.java](../vav-probe/src/dev/hkgvav/probe/VehicleProfile.java) + [VavMesh.java](../vav-probe/src/dev/hkgvav/probe/VavMesh.java) + [VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java))**:
+  - `VS_FUSE`·`VS_WEDGE`의 하드코딩 `-0.8662`를 `uniform float uCamX`로 치환하고, `VehicleProfile`별 광학 상수(`fx`, `fy`, `k1`, `k2`, `cx`, `cy`, `pitchDeg`, `rollDeg`, `yawDeg`, `camZ`, `camX`, `minVPx`) 및 `(VehicleProfile, pitchOffsetDeg)` 메시 캐시를 도입해 G70 초기 광학 프로파일(`pitch=16.0°`, `camZ=0.680 m`, `camX=-1.055 m`, `minVPx=340`)을 적용했습니다(`NIRO_EV` 프로젝션은 100% 동일 유지).
+
+---
+
 ## v0.5.15 — 제네시스 G70 (`IKPE2` / `tcc803x`) 정식 CAN · 차량 제원 프로파일 & 런타임 자동 감지
 
 - **다차종 CAN 매핑 & 차량 제원 프로파일 구조 도입 (`VehicleProfile` + `SystemInspector` + `CanSignals`)**:

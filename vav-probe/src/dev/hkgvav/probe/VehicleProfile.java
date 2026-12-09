@@ -27,7 +27,19 @@ public final class VehicleProfile {
             VavCalibration.REAR_OVERHANG_M,
             VavCalibration.FRONT_OVERHANG_M,
             VavCalibration.WIDTH_MIRRORS_M,
-            VavCalibration.STEER_RATIO
+            VavCalibration.STEER_RATIO,
+            VavCalibration.FX,
+            VavCalibration.FY,
+            VavCalibration.K1,
+            VavCalibration.K2,
+            VavCalibration.CX,
+            VavCalibration.CY,
+            VavCalibration.PITCH_DEG,
+            VavCalibration.ROLL_DEG,
+            VavCalibration.YAW_DEG,
+            VavCalibration.CAM_Z,
+            VavCalibration.CAM_X,
+            285.0f
     );
 
     public static final VehicleProfile IKPE2 = new VehicleProfile(
@@ -50,7 +62,19 @@ public final class VehicleProfile {
             1.045,
             0.805,
             2.050,
-            12.8
+            12.8,
+            400.0f,
+            285.0f,
+            0.020f,
+            0.120f,
+            640.0f,
+            380.0f,
+            16.0f,
+            0.0f,
+            2.0f,
+            0.680f,
+            -1.055f,
+            340.0f
     );
 
     public final String id;
@@ -73,6 +97,18 @@ public final class VehicleProfile {
     public final double frontOverhangM;
     public final double widthMirrorsM;
     public final double defaultSteerRatio;
+    public final float fx;
+    public final float fy;
+    public final float k1;
+    public final float k2;
+    public final float cx;
+    public final float cy;
+    public final float pitchDeg;
+    public final float rollDeg;
+    public final float yawDeg;
+    public final float camZ;
+    public final float camX;
+    public final float minVPx;
 
     private VehicleProfile(
             String id,
@@ -94,7 +130,19 @@ public final class VehicleProfile {
             double rearOverhangM,
             double frontOverhangM,
             double widthMirrorsM,
-            double defaultSteerRatio) {
+            double defaultSteerRatio,
+            float fx,
+            float fy,
+            float k1,
+            float k2,
+            float cx,
+            float cy,
+            float pitchDeg,
+            float rollDeg,
+            float yawDeg,
+            float camZ,
+            float camX,
+            float minVPx) {
         this.id = id;
         this.displayName = displayName;
         this.fnWhlSpd11 = fnWhlSpd11;
@@ -115,6 +163,18 @@ public final class VehicleProfile {
         this.frontOverhangM = frontOverhangM;
         this.widthMirrorsM = widthMirrorsM;
         this.defaultSteerRatio = defaultSteerRatio;
+        this.fx = fx;
+        this.fy = fy;
+        this.k1 = k1;
+        this.k2 = k2;
+        this.cx = cx;
+        this.cy = cy;
+        this.pitchDeg = pitchDeg;
+        this.rollDeg = rollDeg;
+        this.yawDeg = yawDeg;
+        this.camZ = camZ;
+        this.camX = camX;
+        this.minVPx = minVPx;
     }
 
     public static VehicleProfile forDevice(String buildProduct, String boardPlatform) {

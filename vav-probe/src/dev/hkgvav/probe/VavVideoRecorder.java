@@ -646,10 +646,12 @@ public final class VavVideoRecorder {
             running = false;
             stopping = true;
 
+            boolean muxerStoppedOk = false;
             if (muxer != null) {
                 if (muxerStarted) {
                     try {
                         muxer.stop();
+                        muxerStoppedOk = true;
                     } catch (Throwable t) {
                         muxerOk = false;
                         if (errDetail.length() == 0) errDetail = "mux_stop:" + t;
@@ -678,7 +680,7 @@ public final class VavVideoRecorder {
             session.setRecordingActive(false);
 
             long partBytes = partFile.exists() ? partFile.length() : 0L;
-            if (muxerOk && !aborted && RecordingPolicy.shouldKeepClip(encodedFrames, partBytes)) {
+            if (!aborted && muxerStoppedOk && RecordingPolicy.shouldKeepClip(encodedFrames, partBytes)) {
                 boolean renamed = partFile.renameTo(finalFile);
                 File out = renamed ? finalFile : partFile;
                 out.setReadable(true, false);
@@ -689,10 +691,13 @@ public final class VavVideoRecorder {
                         RecordingPolicy.LOCAL_MAX_FILES,
                         RecordingPolicy.STALE_PART_AGE_MS,
                         System.currentTimeMillis());
+                String partialSuffix = muxerOk
+                        ? ""
+                        : String.format(Locale.US, " partial=true err=%s", errDetail);
                 String msg = String.format(Locale.US,
-                        "vav_rec saved file=%s frames=%d sub=%d skip=%d bytes=%d codec=%s %dx%d fmt=%d",
+                        "vav_rec saved file=%s frames=%d sub=%d skip=%d bytes=%d codec=%s %dx%d fmt=%d%s",
                         out.getName(), encodedFrames, submittedFrames, skippedBusyFrames,
-                        finalBytes, codecName, width, height, colorFormat);
+                        finalBytes, codecName, width, height, colorFormat, partialSuffix);
                 BootLogger.logAlways(msg);
                 session.addEvent(msg);
             } else {

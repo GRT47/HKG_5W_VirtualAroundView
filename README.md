@@ -1,4 +1,4 @@
-# HKG Virtual Around View (`vav-probe` v0.5.15)
+# HKG Virtual Around View (`vav-probe` v0.5.16)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
@@ -13,7 +13,7 @@
 | [설치 · 빌드 · PC 도구](docs/install.md) | HMG-API / NEMESIS USB 설치, PowerShell 빌드, 오프라인 분석 도구 |
 | [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 24개 옵션 안내 |
 | [시뮬레이션 및 실차 검증](docs/simulation.md) | `v0.5.12` 실차 튜닝 분석, `v0.5.9` vs `v0.5.10` 실차 비교, BEV 모자이크·캘리브레이션 결과 |
-| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.15` 상세 변경사항 및 실차 성능 지표 |
+| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.16` 상세 변경사항 및 실차 성능 지표 |
 
 ---
 
@@ -25,10 +25,14 @@
 
 ---
 
-## 최신 버전 하이라이트 (`v0.5.15`)
+## 최신 버전 하이라이트 (`v0.5.16`)
 
-- **제네시스 G70 (`IKPE2` / `tcc803x`) 정식 CAN · 차량 제원 프로파일 & 런타임 자동 감지 (`VehicleProfile` + `CanSignals`)**:
-  - 실차 `hscan_mux` `2,183`패킷 분석으로 확정한 G70 전용 매핑(`0x6E` 4륜 휠속도, `0x53` 조향각 `±446°`, `0x5E` 기어 `P/D/N/R`)과 G70 차체 제원(`wheelbase=2.835 m` 등)을 탑재하고, 부팅 프로파일 선택 및 제로-할당 런타임 자동 전환을 지원합니다 (`DE22EV` 니로 EV 동작 100% 동일 유지).
+- **제네시스 G70 (`IKPE2` / `tcc803x`) 해상도 · 초기 광학 프로파일 & USB 녹화 안정화 (`VavCalibration` + `VehicleProfile` + `VavGlRenderer` + `RecordingPolicy`)**:
+  - `tcc803x`에서 `preview_size=default`("자동")가 HAL 기본값 `720x480`(가로줄 깨짐)으로 열리던 문제를 `1280x720` 명시 해석으로 해결했습니다.
+  - KitKat `SoftAVCEncoder` `-27`(`AVCENC_BITSTREAM_BUFFER_FULL`) 오버플로를 줄이기 위해 SW 비트레이트를 하향(`900 → 550 kbps`)하고, `muxer.stop()`이 정상 종료된 유효 녹화 클립은 중간 코덱 오류가 나더라도 폐기하지 않고 보존합니다.
+  - G70 실차 순정 가이드라인·수평선 기반 초기 광학 프로파일(`fx=400`, `fy=285`, `pitch=16°`, `CAM_X=-1.055 m`, `minVPx=340`)과 차종별 GLSL `uCamX` 유니폼을 도입해 가로 띠·범퍼 번짐을 교정했습니다 (`DE22EV` 니로 EV 프로젝션·동작 100% 동일 유지).
+- **제네시스 G70 (`IKPE2` / `tcc803x`) 정식 CAN · 차량 제원 프로파일 & 런타임 자동 감지 (`v0.5.15`)**:
+  - 실차 `hscan_mux` `2,183`패킷 분석으로 확정한 G70 전용 매핑(`0x6E` 4륜 휠속도, `0x53` 조향각 `±446°`, `0x5E` 기어 `P/D/N/R`)과 G70 차체 제원(`wheelbase=2.835 m` 등)을 탑재하고, 부팅 프로파일 선택 및 제로-할당 런타임 자동 전환을 지원합니다.
 - **카메라 피치/요 기본 보정 & 4륜 아커만 조향비 학습 `v2` (`VavCalibration` + `VavMesh` + `OnlineSteerCalibrator`)**:
   - 동적 피치 트림(`pitch_offset_deg`, 기본 `+2.0°`)과 요 트림 기본값(`yaw_offset_deg`, 기본 `-2.0°`)으로 사다리꼴 왜곡(`2.47 m → 2.50 m`)을 기본 설정에서 해소하고, 4륜 아커만 정확해(`solveAckermannSteerDeg`, `auto_cal.txt` `v=2`)로 실차 `sr=13.27`에 수렴합니다 (`24`개 설정 대시보드 지원).
 - **주행 중 `R ↔ D` 롤링 변속 이중선(고스팅) 완화 & `system_server` 무접촉 핸드오버 (`OdometryTracker` + `VavGlRenderer` + `RearCameraHooks`)**:
@@ -76,22 +80,22 @@
 - 4개 세션 모두 직진 시 전/후륜 속도비 `vf/vr = 1.0000`으로 타이어 반경 오차가 `0%`이며, 풀락 선회(`|SAS| >= 400°`)에서 **윤거와 무관한 전/후륜 속도비 `vf/vr`**로 역산한 실제 조향비는 `13.30 / 13.18 / 13.34 / 13.31`(평균 **`13.28 ≈ 13.30`**)입니다.
 - 반면 에폭시 바닥 풀락 선회 시 **후륜 휠속도 차 `(RR-RL)/1.580`**는 회전율을 `4~5%` 작게(`13.60 ~ 13.95`, 유효 윤거 `~1.515m` 효과) 읽어, `auto` 모드가 조향비를 `13.5~13.6`으로 상향 학습했고 `wDiff 70%`(`_10.mp4`) 역시 속도 램프(`1.2~2.5 kph`) 초입 특성상 `45%` 대비 `-0.8°`만 부족회전 방향으로 당겼습니다.
 
-### 대시보드 기본 설정 (`v0.5.15` 반영 완료)
+### 대시보드 기본 설정 (`v0.5.16` 반영 완료)
 
-`v0.5.15`부터 아래 교정값이 **기본값으로 자동 적용**됩니다 (`steer_ratio=auto(v2)`, `yaw_offset_deg=-2.0°`, `pitch_offset_deg=+2.0°`, `wheel_diff_weight=45%`, `preview_size=default`).
+`v0.5.16`부터 아래 교정값이 **기본값으로 자동 적용**됩니다 (`steer_ratio=auto(v2)`, `yaw_offset_deg=-2.0°`, `pitch_offset_deg=+2.0°`, `wheel_diff_weight=45%`, `preview_size=default`).
 
 | 설정 항목 | 기본/권장값 | 이유 |
 |---|---|---|
 | **조향비 (`steer_ratio`)** | **`auto` (`v2`, 기준 `13.3`)** | 4륜 아커만 `vf/vr` + `EFFECTIVE_REAR_TRACK_M=1.515`로 실차 `13.27` 자동 수렴 |
 | **카메라 요 · 피치 트림** | **`yaw -2.0°` / `pitch +2.0°`** | 뒤쪽 가로선 수평 + 사다리꼴 왜곡(`2.47→2.50 m`) · 우측 번짐 해소 |
 | **후륜 휠속도 가중치 (`wheel_diff_weight`)** | **`45%`** | 유효 윤거 `1.515 m` 적용으로 `auto`와 조향각 단독 사이에서 일관 정합 |
-| **카메라 입력 해상도 (`preview_size`)** | **`default` (자동)** | `tcc897x`는 `720x480` 유지, HD 카메라 타 차종은 네이티브 기본값 유지 |
+| **카메라 입력 해상도 (`preview_size`)** | **`default` (자동)** | `tcc897x`는 `720x480`, `tcc803x`는 `1280x720` 자동 적용 |
 
 ---
 
 ## 빠른 시작 (HMG-API USB 설치)
 
-1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.14-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.14.zip`, `USB:\VAV_PROBE\.keep`).
+1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.16-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.16.zip`, `USB:\VAV_PROBE\.keep`).
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 3. 설치 후 전체 앱 메뉴(또는 ★ 사용자 버튼 설정)에서 **어라운드뷰 설정**을 열어 튜닝할 수 있으며, NEMESIS 설치 및 소스 빌드 방법은 [상세 설치·빌드 가이드](docs/install.md)를 참고하세요.
 

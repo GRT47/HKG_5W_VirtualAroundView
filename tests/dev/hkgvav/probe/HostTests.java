@@ -1507,7 +1507,9 @@ public final class HostTests {
     private static void testPreviewSizePlatformPolicy() {
         int[] niroDef = VavCalibration.resolvePreviewSize("default", "tcc897x");
         check(niroDef != null && niroDef[0] == 720 && niroDef[1] == 480, "tcc897x default -> 720x480");
-        check(VavCalibration.resolvePreviewSize("default", "tcc803x") == null, "tcc803x default -> null (HAL native)");
+        int[] g70Def = VavCalibration.resolvePreviewSize("default", "tcc803x");
+        check(g70Def != null && g70Def[0] == 1280 && g70Def[1] == 720, "tcc803x default -> 1280x720");
+        check(VavCalibration.resolvePreviewSize("default", "other_soc") == null, "unknown platform default -> null");
         check(VavCalibration.resolvePreviewSize(null, "") == null, "empty platform default -> null");
         int[] ov1 = VavCalibration.resolvePreviewSize("1280x720", "tcc897x");
         check(ov1 != null && ov1[0] == 1280 && ov1[1] == 720, "explicit 1280x720 overrides tcc897x");
@@ -1611,6 +1613,27 @@ public final class HostTests {
         }
         check(stayNiro.profile() == VehicleProfile.NIRO_EV, "valid 0x29 keeps NIRO_EV locked");
 
-        System.out.println("HostTests: VehicleProfile & IKPE2 CAN decoding OK");
+        // 4) IKPE2 G70 optical projection, mesh caching, and lowered SoftAVCEncoder bitrate policy
+        double[] uvG70 = new double[2];
+        check(VavCalibration.projectGroundToImage(VehicleProfile.IKPE2, VehicleProfile.IKPE2.camX - 0.5, 0.0, 2.0, uvG70),
+                "IKPE2 d=0.5m projects");
+        check(uvG70[1] >= 555.0 && uvG70[1] <= 570.0, "IKPE2 d=0.5m v in [555,570]: " + uvG70[1]);
+        check(VavCalibration.projectGroundToImage(VehicleProfile.IKPE2, VehicleProfile.IKPE2.camX - 1.0, 0.0, 2.0, uvG70),
+                "IKPE2 d=1.0m projects");
+        check(uvG70[1] >= 454.0 && uvG70[1] <= 468.0, "IKPE2 d=1.0m v in [454,468]: " + uvG70[1]);
+        check(VavCalibration.projectGroundToImage(VehicleProfile.IKPE2, VehicleProfile.IKPE2.camX - 3.0, 0.0, 2.0, uvG70),
+                "IKPE2 d=3.0m projects");
+        check(uvG70[1] >= 348.0 && uvG70[1] <= 362.0, "IKPE2 d=3.0m v in [348,362]: " + uvG70[1]);
+
+        VavMesh g70Mesh = VavMesh.forProfileAndPitch(VehicleProfile.IKPE2, 2.0);
+        check(g70Mesh.vehicleProfile == VehicleProfile.IKPE2, "IKPE2 mesh vehicleProfile");
+        check(g70Mesh.fuse.indexCount > 100 && g70Mesh.wedge.indexCount > 50,
+                "IKPE2 mesh indices non-empty fuse=" + g70Mesh.fuse.indexCount + " wedge=" + g70Mesh.wedge.indexCount);
+        check(g70Mesh.fuse.maxXv < -1.05f, "IKPE2 fuse behind camX=-1.055: " + g70Mesh.fuse.maxXv);
+        check(g70Mesh == VavMesh.forProfileAndPitch(VehicleProfile.IKPE2, 2.0), "IKPE2 mesh cached");
+        check(VavMesh.get().vehicleProfile == VehicleProfile.NIRO_EV, "NIRO_EV singleton get() preserved");
+        check(RecordingPolicy.SW_PRIMARY_BITRATE == 550_000, "SoftAVCEncoder primary bitrate lowered to 550kbps");
+
+        System.out.println("HostTests: VehicleProfile & IKPE2 CAN/optics OK");
     }
 }

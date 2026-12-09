@@ -197,9 +197,9 @@ public final class DashboardModel {
 
         list.add(segmented("preview_size", CAT_DISPLAY,
                 "카메라 입력 해상도",
-                "자동: tcc897x 720x480 / 타 차종 카메라 기본값",
+                "자동: tcc897x 720x480 / tcc803x 1280x720",
                 "default",
-                opt("default", "자동", "자동 (tcc897x 720x480 / HD 네이티브)"),
+                opt("default", "자동", "자동 (tcc897x 720x480 / tcc803x 1280x720)"),
                 opt("720x480", "720x480", "720x480 (NTSC)"),
                 opt("640x480", "640x480", "640x480 (VGA)"),
                 opt("1280x720", "1280x720", "1280x720 (HD)")));

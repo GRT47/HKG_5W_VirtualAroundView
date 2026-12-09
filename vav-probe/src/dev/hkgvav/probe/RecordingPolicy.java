@@ -27,19 +27,20 @@ public final class RecordingPolicy {
 
     public static final int FALLBACK_WIDTH = 480;
     public static final int FALLBACK_HEIGHT = 192;
-    public static final int FALLBACK_BITRATE = 800_000;
+    public static final int FALLBACK_BITRATE = 500_000;
 
-    // KitKat SoftAVCEncoder (OMX.google.h264.encoder) caps ConversionTable at AVC_LEVEL2 (396 MBs).
+    // KitKat SoftAVCEncoder (OMX.google.h264.encoder) caps ConversionTable at AVC_LEVEL2 (396 MBs)
+    // and overflows its bitstream output buffer (-27) at high bitrates on complex scenes.
     public static final int SW_AVC_MAX_MACROBLOCKS = 396;
     public static final int SW_PRIMARY_WIDTH = 512;
     public static final int SW_PRIMARY_HEIGHT = 192;
-    public static final int SW_PRIMARY_BITRATE = 900_000;
+    public static final int SW_PRIMARY_BITRATE = 550_000;
     public static final int SW_SAFE_WIDTH = 352;
     public static final int SW_SAFE_HEIGHT = 144;
-    public static final int SW_SAFE_BITRATE = 500_000;
+    public static final int SW_SAFE_BITRATE = 360_000;
     public static final int SW_MIN_WIDTH = 320;
     public static final int SW_MIN_HEIGHT = 128;
-    public static final int SW_MIN_BITRATE = 400_000;
+    public static final int SW_MIN_BITRATE = 280_000;
 
     public static final int DEFAULT_FPS = 10;
     public static final int I_FRAME_INTERVAL_SEC = 2;
