@@ -4,6 +4,20 @@
 
 # 버전별 변경 이력
 
+## v0.5.17 — DE22EV 6-제약 광학 재보정 · ABS `1/t` 꼬리 컷 · ES 2.0 Quality-Gated Z-Lock · PGS 검은 테두리 차단 · USB 무빌드 보정(`cal_override.json`) & Cal Studio
+
+- **DE22EV 6-제약 광학 재보정 ([VavCalibration.java](../vav-probe/src/dev/hkgvav/probe/VavCalibration.java))**:
+  - `FX=436.2100`, `FY=346.2000`, `K1=0.1339`, `K2=0.0685`, `PITCH_DEG=41.4400`, `YAW_DEG=1.7000`, `CAM_Z=0.9600`, `CAM_X=-0.7600`으로 갱신해 원거리 10~12% 축소, `83°` 전단 왜곡, 상단 주차선 대각선 기울기 및 직진 후진 드리프트를 교정했습니다.
+- **ABS 60-tooth `1/t` 타임아웃 꼬리 컷 & 정차 데드존 ([OdometryTracker.java](../vav-probe/src/dev/hkgvav/probe/OdometryTracker.java) + [VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java))**:
+  - `0.20 km/h` 미만 저속 데드존에 더해 감속 중 `0.75 km/h` 미만 구간에서 ABS 60-tooth `1/t` 타임아웃 꼬리(`dt/Δ(1/v) < 0.085 m`)를 감지해 속도와 `pose.speedKph`를 `0`으로 절단하고, 정차 중 키프레임 FBO 덧그리기를 차단해 전·후진 전환 직전 밀림/이중선을 없앴습니다.
+- **OpenGL ES 2.0 Quality-Gated Z-Lock & PGS 8방향·검은 테두리 차단 ([VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [VavMesh.java](../vav-probe/src/dev/hkgvav/probe/VavMesh.java))**:
+  - `DEPTH_DECAY_PER_M` 및 `R` 기어 깊이 초기화를 제거하고 정점 품질 깊이(`aMeta.z`, `0.05..0.95`) 기반 Z-Lock과 `D` 기어 `DST_OVER`(`depthBias=+0.25`, `uPremulOut`) 블렌딩을 적용했습니다 (`FUSE_MAX_ALPHA=0.74`, `dBeh=0.20~1.75 m`, `|y|≤1.65 m`, 키프레임 간격 `0.09 m / 1.5°`).
+  - `FS_FUSE`·`FS_WEDGE`의 PGS 감지를 8방향으로 확장하고 순정 가이드선 인접 검은 드롭섀도(`max(rgb) < 0.26`) 마스킹을 추가해 검은 사선 띠 잔상을 제거했습니다.
+- **USB 무빌드 캘리브레이션 오버라이드 & PC 웹 캘리브레이션 스튜디오 ([CalibrationOverride.java](../vav-probe/src/dev/hkgvav/probe/CalibrationOverride.java) + [VehicleProfile.java](../vav-probe/src/dev/hkgvav/probe/VehicleProfile.java) + [sync-probe.sh](../vav-probe/bin/sync-probe.sh) + [tools/cal_studio.py](../tools/cal_studio.py))**:
+  - `USB:\VAV_PROBE\cal_override.json`(초기화 `cal_override.reset`) 자동 동기화·검증 로더와 PC WebGL2 60fps 캘리브레이션 스튜디오(`tools/cal_studio.py`, 10-DOF 자동 보정, V2 폐루프/ABS 컷 리플레이, 스튜디오 전용 `2048` FBO·Catmull-Rom·CAS 화질보간)를 추가했습니다.
+
+---
+
 ## v0.5.16 — G70 (`tcc803x`) 자동 `1280x720` · USB 녹화 `-27` 완화/보존 · G70 초기 광학 프로파일 & `uCamX`
 
 - **`tcc803x` `preview_size=default`("자동") `1280x720` 명시 해결 ([VavCalibration.java](../vav-probe/src/dev/hkgvav/probe/VavCalibration.java))**:

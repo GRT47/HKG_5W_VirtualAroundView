@@ -24,6 +24,7 @@ chmod 644 "$HEARTBEAT"
 
 ACTIVE_TICKS=0
 LAST_BOOT_SIG=""
+LAST_CAL_SIG=""
 
 is_camera_active() {
     local apid
@@ -175,11 +176,26 @@ while true; do
             fi
         fi
 
+        if ! is_camera_active && [ -f "$USB_DST/cal_override.reset" ]; then
+            rm "$SRC_DIR/cal_override.json" "$USB_DST/cal_override.reset" 2>/dev/null
+            LAST_CAL_SIG=""
+            DID_WRITE=1
+        elif ! is_camera_active && [ -s "$USB_DST/cal_override.json" ]; then
+            CUR_CAL_SIG=$(ls -l "$USB_DST/cal_override.json" 2>/dev/null)
+            if [ "$CUR_CAL_SIG" != "$LAST_CAL_SIG" ] || [ ! -f "$SRC_DIR/cal_override.json" ]; then
+                if copy_atomic "$USB_DST/cal_override.json" "$SRC_DIR/cal_override.json"; then
+                    LAST_CAL_SIG="$CUR_CAL_SIG"
+                    DID_WRITE=1
+                fi
+            fi
+        fi
+
         if [ "$DID_WRITE" -eq 1 ]; then
             sync
         fi
     else
         LAST_BOOT_SIG=""
+        LAST_CAL_SIG=""
     fi
     sleep 5
 done

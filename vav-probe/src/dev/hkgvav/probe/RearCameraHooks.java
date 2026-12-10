@@ -41,6 +41,7 @@ public final class RearCameraHooks {
     private static final OnlineSteerCalibrator AUTO_CAL = new OnlineSteerCalibrator();
     private static final CanSignals BG_CAL_SIGNALS = new CanSignals(VehicleProfile.NIRO_EV, true);
     private static volatile VehicleProfile activeProfile = VehicleProfile.NIRO_EV;
+    private static volatile String lastCalOverrideSig = "";
     private static volatile long lastAutoCalSaveMs = 0L;
     private static final long GEAR_R_OVERLAY_DEBOUNCE_MS = 150L;
     private static final long PREOPEN_HSCAN_GUARD_MS = 3500L;
@@ -138,7 +139,7 @@ public final class RearCameraHooks {
         activeProfile = detectedProfile;
         BG_CAL_SIGNALS.setProfile(detectedProfile);
         AUTO_CAL.setVehicleProfile(detectedProfile);
-        logBoot("RearCameraHooks.install v0.5.16 in " + app.packageName + " (" + app.processName
+        logBoot("RearCameraHooks.install v0.5.17 in " + app.packageName + " (" + app.processName
                 + ") profile=" + detectedProfile.id
                 + " up=" + SystemClock.uptimeMillis()
                 + " boot=" + SystemInspector.getProp("sys.boot_completed")
@@ -1532,7 +1533,20 @@ public final class RearCameraHooks {
 
     private static ProbeSession.Config readConfig(ModContext mod) {
         ProbeSession.Config cfg = new ProbeSession.Config();
-        VehicleProfile vp = activeProfile != null ? activeProfile : VehicleProfile.NIRO_EV;
+        VehicleProfile baseVp = activeProfile != null ? activeProfile : VehicleProfile.NIRO_EV;
+        VehicleProfile vp = CalibrationOverride.loadCached(baseVp);
+        if (vp.isOverride) {
+            String sig = String.format(Locale.US, "%s:%.2f:%.2f:%.3f:%.3f",
+                    vp.id, vp.pitchDeg, vp.yawDeg, vp.camZ, vp.camX);
+            if (!sig.equals(lastCalOverrideSig)) {
+                lastCalOverrideSig = sig;
+                logBoot("cal_override active for " + vp.id
+                        + " pitch=" + vp.pitchDeg + " yaw=" + vp.yawDeg
+                        + " camZ=" + vp.camZ + " camX=" + vp.camX);
+            }
+        } else if (lastCalOverrideSig.length() > 0) {
+            lastCalOverrideSig = "";
+        }
         cfg.vehicleProfile = vp;
         cfg.captureMode = mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE);
         cfg.previewSize = mod.settingString("preview_size", "default");

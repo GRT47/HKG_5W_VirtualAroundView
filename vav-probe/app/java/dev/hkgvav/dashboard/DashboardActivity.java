@@ -36,7 +36,7 @@ import org.json.JSONObject;
  */
 public final class DashboardActivity extends Activity {
     private static final String AUTO_CAL_PATH = "/data/hmgapi/public/vav_probe/auto_cal.txt";
-    private static final String APP_VERSION = "v0.5.16";
+    private static final String APP_VERSION = "v0.5.17";
 
     private static final int COL_BG = Color.parseColor("#0B1017");
     private static final int COL_HEADER = Color.parseColor("#111824");

@@ -48,7 +48,6 @@ public final class VavGlRenderer {
     private static final int TITLE_BMP_W = 248;
     private static final int TITLE_BMP_H = 34;
     private static final long MIN_FUSE_INTERVAL_MS = 60L;
-    private static final double DEPTH_DECAY_PER_M = 0.065;
     private static final int POST_REVERSAL_SKIP_FRAMES = 2;
 
     private static final Object ASSET_LOCK = new Object();
@@ -107,7 +106,7 @@ public final class VavGlRenderer {
             + "  float wx = uPoseBase.x + uPoseBase.z * vx - uPoseBase.w * vy;\n"
             + "  float wy = uPoseBase.y + uPoseBase.w * vx + uPoseBase.z * vy;\n"
             + "  vec2 uv = (vec2(wx, wy) / uWorldSize) - uTileOffset;\n"
-            + "  float zWin = clamp(uDepthBias + 0.48 * aMeta.z, 0.01, 0.99);\n"
+            + "  float zWin = clamp(aMeta.z + uDepthBias, 0.02, 0.98);\n"
             + "  gl_Position = vec4(2.0 * uv - 1.0, 2.0 * zWin - 1.0, 1.0);\n"
             + "  vCamUv = (uTexMatrix * vec4(aCamUv, 0.0, 1.0)).xy;\n"
             + "  vMeta = aMeta.xy;\n"
@@ -118,16 +117,17 @@ public final class VavGlRenderer {
             + "precision mediump float;\n"
             + "uniform samplerExternalOES sCam;\n"
             + "uniform vec4 uSteps;\n"      // stepXx, stepXy, stepYx, stepYy
+            + "uniform float uPremulOut;\n"
             + "varying vec2 vCamUv;\n"
             + "varying vec2 vMeta;\n"
             + "bool isRB(vec3 c) {\n"
-            + "  bool bl = (c.b > 0.43) && ((c.b - c.r) > 0.21) && ((c.b - c.g) > 0.15);\n"
-            + "  bool rd = (c.r > 0.55) && (c.g < 0.42) && (c.b < 0.42) && ((c.r - c.g) > 0.28) && ((c.r - c.b) > 0.28);\n"
+            + "  bool bl = (c.b > 0.36) && ((c.b - c.r) > 0.14) && ((c.b - c.g) > 0.09);\n"
+            + "  bool rd = (c.r > 0.48) && (c.g < 0.44) && (c.b < 0.44) && ((c.r - c.g) > 0.20) && ((c.r - c.b) > 0.22) && ((c.g - c.b) < 0.09);\n"
             + "  return bl || rd;\n"
             + "}\n"
             + "bool isYL(vec3 c) {\n"
-            + "  return (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.26) && ((c.r - c.b) > 0.30)\n"
-            + "            && ((c.r - c.g) < 0.15) && ((c.g - c.r) < 0.09);\n"
+            + "  return (c.r > 0.52) && (c.g > 0.46) && ((c.g - c.b) > 0.20) && ((c.r - c.b) > 0.24)\n"
+            + "            && ((c.r - c.g) < 0.14) && ((c.g - c.r) < 0.10);\n"
             + "}\n"
             + "void main() {\n"
             + "  if (vMeta.x < 0.02 || vMeta.y <= 0.0) discard;\n"
@@ -138,8 +138,14 @@ public final class VavGlRenderer {
             + "  vec3 s2 = texture2D(sCam, vCamUv + d1).rgb;\n"
             + "  vec3 s3 = texture2D(sCam, vCamUv - d2).rgb;\n"
             + "  vec3 s4 = texture2D(sCam, vCamUv + d2).rgb;\n"
-            + "  if (isRB(c0.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)) discard;\n"
-            + "  bool yAny = isYL(c0.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4);\n"
+            + "  vec3 s5 = texture2D(sCam, vCamUv - uSteps.xy).rgb;\n"
+            + "  vec3 s6 = texture2D(sCam, vCamUv + uSteps.xy).rgb;\n"
+            + "  vec3 s7 = texture2D(sCam, vCamUv - uSteps.zw).rgb;\n"
+            + "  vec3 s8 = texture2D(sCam, vCamUv + uSteps.zw).rgb;\n"
+            + "  if (isRB(c0.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)\n"
+            + "      || isRB(s5) || isRB(s6) || isRB(s7) || isRB(s8)) discard;\n"
+            + "  bool yAny = isYL(c0.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4)\n"
+            + "      || isYL(s5) || isYL(s6) || isYL(s7) || isYL(s8);\n"
             + "  if (yAny) {\n"
             + "    vec2 w1 = d1 * 1.8;\n"
             + "    vec2 w2 = d2 * 1.8;\n"
@@ -150,10 +156,20 @@ public final class VavGlRenderer {
             + "        && isYL(texture2D(sCam, vCamUv + w2).rgb);\n"
             + "    if (!ySolid) discard;\n"
             + "  }\n"
+            + "  if (max(c0.r, max(c0.g, c0.b)) < 0.26) {\n"
+            + "    vec2 oX = uSteps.xy * 2.2;\n"
+            + "    vec2 oY = uSteps.zw * 2.15;\n"
+            + "    vec3 n1 = texture2D(sCam, vCamUv - oX).rgb;\n"
+            + "    vec3 n2 = texture2D(sCam, vCamUv + oX).rgb;\n"
+            + "    vec3 n3 = texture2D(sCam, vCamUv - oY).rgb;\n"
+            + "    vec3 n4 = texture2D(sCam, vCamUv + oY).rgb;\n"
+            + "    if (isRB(n1) || isRB(n2) || isRB(n3) || isRB(n4)\n"
+            + "        || isYL(n1) || isYL(n2) || isYL(n3) || isYL(n4)) discard;\n"
+            + "  }\n"
             + "  float glareW = (c0.r > 0.94 && c0.g > 0.94 && c0.b > 0.94) ? 0.25 : 1.0;\n"
             + "  float alpha = vMeta.x * glareW;\n"
             + "  if (alpha < 0.02) discard;\n"
-            + "  gl_FragColor = vec4(c0.rgb, alpha);\n"
+            + "  gl_FragColor = (uPremulOut > 0.5) ? vec4(c0.rgb * alpha, alpha) : vec4(c0.rgb, alpha);\n"
             + "}\n";
 
     private static final String VS_VAV_BG =
@@ -214,13 +230,13 @@ public final class VavGlRenderer {
             + "varying vec2 vCamUv;\n"
             + "varying float vAlpha;\n"
             + "bool isRB(vec3 c) {\n"
-            + "  bool bl = (c.b > 0.43) && ((c.b - c.r) > 0.21) && ((c.b - c.g) > 0.15);\n"
-            + "  bool rd = (c.r > 0.55) && (c.g < 0.42) && (c.b < 0.42) && ((c.r - c.g) > 0.28) && ((c.r - c.b) > 0.28);\n"
+            + "  bool bl = (c.b > 0.36) && ((c.b - c.r) > 0.14) && ((c.b - c.g) > 0.09);\n"
+            + "  bool rd = (c.r > 0.48) && (c.g < 0.44) && (c.b < 0.44) && ((c.r - c.g) > 0.20) && ((c.r - c.b) > 0.22) && ((c.g - c.b) < 0.09);\n"
             + "  return bl || rd;\n"
             + "}\n"
             + "bool isYL(vec3 c) {\n"
-            + "  return (c.r > 0.58) && (c.g > 0.51) && ((c.g - c.b) > 0.26) && ((c.r - c.b) > 0.30)\n"
-            + "            && ((c.r - c.g) < 0.15) && ((c.g - c.r) < 0.09);\n"
+            + "  return (c.r > 0.52) && (c.g > 0.46) && ((c.g - c.b) > 0.20) && ((c.r - c.b) > 0.24)\n"
+            + "            && ((c.r - c.g) < 0.14) && ((c.g - c.r) < 0.10);\n"
             + "}\n"
             + "void main() {\n"
             + "  if (vAlpha < 0.01) discard;\n"
@@ -244,6 +260,16 @@ public final class VavGlRenderer {
             + "          && isYL(texture2D(sCam, vCamUv + w2).rgb);\n"
             + "      if (!ySolid) isPgs = true;\n"
             + "    }\n"
+            + "  }\n"
+            + "  if (!isPgs && max(liveC.r, max(liveC.g, liveC.b)) < 0.26) {\n"
+            + "    vec2 oX = uSteps.xy * 2.6;\n"
+            + "    vec2 oY = uSteps.zw * 2.6;\n"
+            + "    vec3 n1 = texture2D(sCam, vCamUv - oX).rgb;\n"
+            + "    vec3 n2 = texture2D(sCam, vCamUv + oX).rgb;\n"
+            + "    vec3 n3 = texture2D(sCam, vCamUv - oY).rgb;\n"
+            + "    vec3 n4 = texture2D(sCam, vCamUv + oY).rgb;\n"
+            + "    if (isRB(n1) || isRB(n2) || isRB(n3) || isRB(n4)\n"
+            + "        || isYL(n1) || isYL(n2) || isYL(n3) || isYL(n4)) isPgs = true;\n"
             + "  }\n"
             + "  if (isPgs) {\n"
             + "    if (uInpaint < 0.5) discard;\n"
@@ -373,7 +399,7 @@ public final class VavGlRenderer {
     private int liveAPos, liveATex, liveUMat, liveUCrop, liveUSCam;
 
     private int progFuse;
-    private int fuseAVeh, fuseACamUv, fuseAMeta, fuseUPoseBase, fuseUCamX, fuseUCamYawCS, fuseUWorldSize, fuseUTileOff, fuseUTexMat, fuseUDepthBias, fuseUSCam, fuseUSteps;
+    private int fuseAVeh, fuseACamUv, fuseAMeta, fuseUPoseBase, fuseUCamX, fuseUCamYawCS, fuseUWorldSize, fuseUTileOff, fuseUTexMat, fuseUDepthBias, fuseUSCam, fuseUSteps, fuseUPremulOut;
 
     private int progVavBg;
     private int bgAPos, bgATex, bgUPoseBase, bgUWorldSize, bgUSWorld;
@@ -428,10 +454,8 @@ public final class VavGlRenderer {
     private double lastFusedX;
     private double lastFusedY;
     private double lastFusedPsi;
-    private double depthRefDistM;
     private int lastObservedRevCount;
     private int postReversalSkipFrames;
-    private boolean pendingDepthClearOnReversal;
     private boolean clearedForCanIncompat;
 
     private long frameCount;
@@ -526,10 +550,8 @@ public final class VavGlRenderer {
         this.lastFusedX = 0.0;
         this.lastFusedY = 0.0;
         this.lastFusedPsi = 0.0;
-        this.depthRefDistM = 0.0;
         this.lastObservedRevCount = 0;
         this.postReversalSkipFrames = 0;
-        this.pendingDepthClearOnReversal = false;
         this.clearedForCanIncompat = false;
         this.frameCount = 0L;
         this.fusedKeyframes = 0;
@@ -573,7 +595,6 @@ public final class VavGlRenderer {
         this.uploadedPitchKey = Integer.MIN_VALUE;
         this.uploadedMeshProfile = null;
         this.uploadedCarProfile = null;
-        this.pendingDepthClearOnReversal = false;
     }
 
     public void notifySurfaceTextureReady(SurfaceTexture st) {
@@ -599,11 +620,12 @@ public final class VavGlRenderer {
         if (vp == null) vp = VehicleProfile.NIRO_EV;
         double clamped = Math.max(-4.0, Math.min(4.0, pitchOffsetDeg));
         int key = (int) Math.round(clamped * 10.0);
-        if (mesh != null && vp == uploadedMeshProfile && key == uploadedPitchKey
-                && fuseVertBuf != null && wedgeVertBuf != null) {
+        if (mesh != null && uploadedMeshProfile != null && uploadedMeshProfile.sameGeometryAs(vp)
+                && key == uploadedPitchKey && fuseVertBuf != null && wedgeVertBuf != null) {
             return;
         }
-        boolean changed = (uploadedPitchKey != Integer.MIN_VALUE && (key != uploadedPitchKey || vp != uploadedMeshProfile));
+        boolean changed = (uploadedPitchKey != Integer.MIN_VALUE
+                && (key != uploadedPitchKey || uploadedMeshProfile == null || !uploadedMeshProfile.sameGeometryAs(vp)));
         mesh = VavMesh.forProfileAndPitch(vp, key / 10.0);
         cornerXv[0] = mesh.fuse.minXv; cornerYv[0] = mesh.fuse.minYv;
         cornerXv[1] = mesh.fuse.maxXv; cornerYv[1] = mesh.fuse.minYv;
@@ -626,7 +648,8 @@ public final class VavGlRenderer {
 
     private void ensureCarQuads(VehicleProfile vp) {
         if (vp == null) vp = VehicleProfile.NIRO_EV;
-        if (vp == uploadedCarProfile && spriteQuadBuf != null && shadowQuadBuf != null) {
+        if (uploadedCarProfile != null && uploadedCarProfile.sameGeometryAs(vp)
+                && spriteQuadBuf != null && shadowQuadBuf != null) {
             return;
         }
         uploadedCarProfile = vp;
@@ -815,7 +838,6 @@ public final class VavGlRenderer {
             lastMinCx = Integer.MIN_VALUE;
             hasFusedOnce = false;
             lastFuseMs = 0L;
-            depthRefDistM = 0.0;
             clearedForCanIncompat = false;
         }
 
@@ -859,7 +881,6 @@ public final class VavGlRenderer {
 
             if (poseBuf.reversalCount != lastObservedRevCount) {
                 lastObservedRevCount = poseBuf.reversalCount;
-                pendingDepthClearOnReversal = true;
                 postReversalSkipFrames = POST_REVERSAL_SKIP_FRAMES;
             }
 
@@ -890,10 +911,12 @@ public final class VavGlRenderer {
                     // Pause world FBO painting during rolling D<->R shifts so uncertain heading/sign frames never burn double lines
                 } else if (postReversalSkipFrames > 0) {
                     postReversalSkipFrames--;
+                } else if (poseBuf.speedKph < 0.20) {
+                    // Do not paint dead-stopped keyframes while turning steering wheel / shifting gears
                 } else if (nowMs - lastFuseMs >= MIN_FUSE_INTERVAL_MS) {
                     double dMove = Math.hypot(poseBuf.x - lastFusedX, poseBuf.y - lastFusedY);
                     double dYawDeg = Math.abs(Math.toDegrees(poseBuf.psi - lastFusedPsi));
-                    if (dMove >= 0.05 || dYawDeg >= 0.9) {
+                    if (dMove >= 0.09 || dYawDeg >= 1.5) {
                         doFuse = true;
                     }
                 }
@@ -1065,7 +1088,6 @@ public final class VavGlRenderer {
             GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
             GLES20.glClearColor(0f, 0f, 0f, 0f);
             GLES20.glClear(clearBits);
-            depthRefDistM = pose.cumDistM;
         } else {
             GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
             GLES20.glClearColor(0f, 0f, 0f, 0f);
@@ -1100,26 +1122,8 @@ public final class VavGlRenderer {
         lastMinCy = minCy;
         lastMaxCy = maxCy;
 
-        double relDist = Math.max(0.0, pose.cumDistM - depthRefDistM);
-        float depthBias = (float) (0.50 - DEPTH_DECAY_PER_M * relDist);
-        if (pendingDepthClearOnReversal) {
-            pendingDepthClearOnReversal = false;
-            if (hasWorldDepth) {
-                GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
-                GLES20.glDepthMask(true);
-                GLES20.glClearDepthf(1.0f);
-                GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT);
-            }
-            depthRefDistM = pose.cumDistM;
-            depthBias = 0.50f;
-        } else if (hasWorldDepth && depthBias < 0.05f) {
-            GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
-            GLES20.glDepthMask(true);
-            GLES20.glClearDepthf(1.0f);
-            GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT);
-            depthRefDistM = pose.cumDistM;
-            depthBias = 0.50f;
-        }
+        boolean useDstOver = (pose.gear == 5);
+        float depthBias = useDstOver ? 0.25f : 0.0f;
 
         float baseX = wrapCoord(pose.x);
         float baseY = wrapCoord(pose.y);
@@ -1139,9 +1143,13 @@ public final class VavGlRenderer {
         }
 
         GLES20.glEnable(GLES20.GL_BLEND);
-        GLES20.glBlendFuncSeparate(
-                GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA,
-                GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        if (useDstOver) {
+            GLES20.glBlendFunc(GLES20.GL_ONE_MINUS_DST_ALPHA, GLES20.GL_ONE);
+        } else {
+            GLES20.glBlendFuncSeparate(
+                    GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA,
+                    GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        }
         if (hasWorldDepth) {
             GLES20.glEnable(GLES20.GL_DEPTH_TEST);
             GLES20.glDepthFunc(GLES20.GL_LEQUAL);
@@ -1160,9 +1168,10 @@ public final class VavGlRenderer {
         GLES20.glUniform2f(fuseUCamYawCS, (float) Math.cos(yawRad), (float) Math.sin(yawRad));
         GLES20.glUniform1f(fuseUWorldSize, WORLD_SIZE_M);
         GLES20.glUniform1f(fuseUDepthBias, depthBias);
+        GLES20.glUniform1f(fuseUPremulOut, useDstOver ? 1.0f : 0.0f);
 
-        float dxN = 4.2f / 720.0f;
-        float dyN = 2.3f / 240.0f;
+        float dxN = 5.0f / 720.0f;
+        float dyN = 2.8f / 240.0f;
         GLES20.glUniform4f(fuseUSteps,
                 texMat[0] * dxN, texMat[1] * dxN,
                 texMat[4] * dyN, texMat[5] * dyN);
@@ -1469,7 +1478,7 @@ public final class VavGlRenderer {
             return;
         }
         boolean warn = (session != null && session.odometry().isCanIncompatible());
-        String text = session != null ? session.hudLine() : "VAV 0.5.16";
+        String text = session != null ? session.hudLine() : "VAV 0.5.17";
         if (text.equals(lastHudText) && warn == lastHudWarn && lastHudUploadMs > 0L) {
             return;
         }
@@ -1542,6 +1551,7 @@ public final class VavGlRenderer {
         fuseUDepthBias = GLES20.glGetUniformLocation(progFuse, "uDepthBias");
         fuseUSCam = GLES20.glGetUniformLocation(progFuse, "sCam");
         fuseUSteps = GLES20.glGetUniformLocation(progFuse, "uSteps");
+        fuseUPremulOut = GLES20.glGetUniformLocation(progFuse, "uPremulOut");
 
         progVavBg = buildProgram("VAVBG", VS_VAV_BG, FS_VAV_BG);
         bgAPos = GLES20.glGetAttribLocation(progVavBg, "aPos");
@@ -1687,7 +1697,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.16";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.17";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

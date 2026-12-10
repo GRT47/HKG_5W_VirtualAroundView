@@ -514,7 +514,7 @@ public final class VavGlEngine {
 
             if (doPrewarm) {
                 try {
-                    VavMesh.forProfileAndPitch(SystemInspector.detectVehicleProfile(), VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
+                    VavMesh.forProfileAndPitch(CalibrationOverride.loadCached(SystemInspector.detectVehicleProfile()), VavCalibration.DEFAULT_PITCH_OFFSET_DEG);
                     VavGlRenderer.ensureStaticAssets(pwCtx);
                     boolean eglOk = ensureEglInitializedOnGlThread();
                     boolean didGl = false;

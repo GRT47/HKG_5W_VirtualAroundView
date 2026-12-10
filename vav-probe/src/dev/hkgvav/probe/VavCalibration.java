@@ -8,19 +8,19 @@ import java.util.Locale;
  * Pure Java (host-testable without Android dependencies).
  */
 public final class VavCalibration {
-    // Verified intrinsics & extrinsics from real-car session-20261129-220322 calibration.json
-    public static final float FX = 492.4268f;
-    public static final float FY = 374.4510f;
-    public static final float K1 = 0.0235f;
-    public static final float K2 = 0.1552f;
+    // Verified 6-constraint calibrated Kannala-Brandt optics & extrinsics for DE22EV
+    public static final float FX = 436.2100f;
+    public static final float FY = 346.2000f;
+    public static final float K1 = 0.1339f;
+    public static final float K2 = 0.0685f;
     public static final float CX = 635.5000f;
     public static final float CY = 405.9306f;
 
-    public static final float PITCH_DEG = 39.7956f;
+    public static final float PITCH_DEG = 41.4400f;
     public static final float ROLL_DEG = -0.7787f;
-    public static final float YAW_DEG = 1.8065f;
-    public static final float CAM_Z = 0.8523f;
-    public static final float CAM_X = -0.8662f;
+    public static final float YAW_DEG = 1.7000f;
+    public static final float CAM_Z = 0.9600f;
+    public static final float CAM_X = -0.7600f;
 
     public static final float IMG_W = 1280.0f;
     public static final float IMG_H = 720.0f;

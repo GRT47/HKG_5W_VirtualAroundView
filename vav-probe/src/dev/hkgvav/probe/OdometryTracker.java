@@ -88,6 +88,7 @@ public final class OdometryTracker {
     private long pendingLowSinceMs = -1L;
     private boolean pendingDecelSeen;
     private int reversalCount;
+    private boolean inAbsTail;
 
     private int latestGear = -1;
     private double latestSasDeg;
@@ -95,6 +96,9 @@ public final class OdometryTracker {
     private VehicleProfile vehicleProfile = VehicleProfile.NIRO_EV;
     private double steerRatio = VavCalibration.STEER_RATIO;
     private double sasOffsetDeg = 0.0;
+    private static final double MIN_MOTION_KPH = 0.20;
+    private static final double ABS_TAIL_MAX_KPH = 0.75;
+    private static final double ABS_TAIL_STEP_MAX_M = 0.085;
     private double wheelDiffMaxWeight = 0.45;
 
     private double x;
@@ -175,6 +179,7 @@ public final class OdometryTracker {
         pendingLowSinceMs = -1L;
         pendingDecelSeen = false;
         reversalCount = 0;
+        inAbsTail = false;
         latestGear = -1;
         latestSasDeg = 0.0;
         x = 0.0;
@@ -208,6 +213,7 @@ public final class OdometryTracker {
                 canIncompatible = true;
             }
             hasPrevWhl = false;
+            inAbsTail = false;
 
             Pose slot = ring[writeIdx];
             slot.tMs = tMs;
@@ -288,6 +294,7 @@ public final class OdometryTracker {
                 pendingDecelSeen = false;
                 reversalCount++;
                 uncertain = false;
+                inAbsTail = false;
             }
             stepSign = curSign;
         }
@@ -295,17 +302,30 @@ public final class OdometryTracker {
         if (hasPrevWhl) {
             double dtSec = (tMs - prevWhlMs) / 1000.0;
             if (dtSec > 0.0 && dtSec < 0.5) {
-                double vMps = stepSign * vKph / 3.6;
+                if (vKph > prevVKph + 0.05) {
+                    inAbsTail = false;
+                } else if (dtSec > 0.01 && vKph < ABS_TAIL_MAX_KPH) {
+                    double v0Mps = prevVKph / 3.6;
+                    double v1Mps = vKph / 3.6;
+                    if (v1Mps > 0.01 && v0Mps > v1Mps) {
+                        double dinv = (1.0 / v1Mps) - (1.0 / v0Mps);
+                        if (dinv > 1e-4 && (dtSec / dinv) < ABS_TAIL_STEP_MAX_M) {
+                            inAbsTail = true;
+                        }
+                    }
+                }
+                double vEffKph = (vKph < MIN_MOTION_KPH || inAbsTail) ? 0.0 : vKph;
+                double vMps = stepSign * vEffKph / 3.6;
                 double effSas = latestSasDeg - sasOffsetDeg;
                 double delta = Math.toRadians(effSas / steerRatio);
                 double omegaSas = (vMps / vehicleProfile.wheelbaseM) * Math.tan(delta);
                 double omega = omegaSas;
-                if (wheelDiffMaxWeight > 0.0 && vKph >= 1.2 && Math.abs(omegaSas) >= 0.04) {
+                if (wheelDiffMaxWeight > 0.0 && vEffKph >= 1.2 && Math.abs(omegaSas) >= 0.04) {
                     double omegaWhl = stepSign * ((snap.whlRr - snap.whlRl) / 3.6) / vehicleProfile.effectiveRearTrackM;
                     if (omegaWhl * omegaSas > 0.0
                             && Math.abs(omegaWhl) >= 0.65 * Math.abs(omegaSas)
                             && Math.abs(omegaWhl) <= 1.45 * Math.abs(omegaSas)) {
-                        double spdRamp = Math.min(1.0, (vKph - 1.2) / 1.3);
+                        double spdRamp = Math.min(1.0, (vEffKph - 1.2) / 1.3);
                         double wWhl = wheelDiffMaxWeight * spdRamp;
                         omega = (1.0 - wWhl) * omegaSas + wWhl * omegaWhl;
                     }
@@ -329,7 +349,7 @@ public final class OdometryTracker {
         slot.psi = psi;
         slot.sasDeg = latestSasDeg;
         slot.gear = latestGear;
-        slot.speedKph = vKph;
+        slot.speedKph = inAbsTail ? 0.0 : vKph;
         slot.cumDistM = cumDistM;
         slot.directionUncertain = uncertain;
         slot.reversalCount = reversalCount;

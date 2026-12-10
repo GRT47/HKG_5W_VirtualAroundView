@@ -39,7 +39,10 @@ public final class VehicleProfile {
             VavCalibration.YAW_DEG,
             VavCalibration.CAM_Z,
             VavCalibration.CAM_X,
-            285.0f
+            285.0f,
+            620.0f,
+            22.0f,
+            false
     );
 
     public static final VehicleProfile IKPE2 = new VehicleProfile(
@@ -74,7 +77,10 @@ public final class VehicleProfile {
             2.0f,
             0.680f,
             -1.055f,
-            340.0f
+            340.0f,
+            620.0f,
+            22.0f,
+            false
     );
 
     public final String id;
@@ -109,6 +115,9 @@ public final class VehicleProfile {
     public final float camZ;
     public final float camX;
     public final float minVPx;
+    public final float bumperVEdge;
+    public final float bumperVArch;
+    public final boolean isOverride;
 
     private VehicleProfile(
             String id,
@@ -142,7 +151,10 @@ public final class VehicleProfile {
             float yawDeg,
             float camZ,
             float camX,
-            float minVPx) {
+            float minVPx,
+            float bumperVEdge,
+            float bumperVArch,
+            boolean isOverride) {
         this.id = id;
         this.displayName = displayName;
         this.fnWhlSpd11 = fnWhlSpd11;
@@ -175,6 +187,55 @@ public final class VehicleProfile {
         this.camZ = camZ;
         this.camX = camX;
         this.minVPx = minVPx;
+        this.bumperVEdge = bumperVEdge;
+        this.bumperVArch = bumperVArch;
+        this.isOverride = isOverride;
+    }
+
+    /** Returns a copy with overridden optical/bumper/body parameters while preserving HSCAN mux mapping. */
+    public VehicleProfile withCalibration(
+            float fx, float fy, float k1, float k2, float cx, float cy,
+            float pitchDeg, float rollDeg, float yawDeg, float camZ, float camX,
+            float minVPx, float bumperVEdge, float bumperVArch,
+            double wheelbaseM, double trackM, double rearTrackM, double effectiveRearTrackM,
+            double rearOverhangM, double frontOverhangM, double widthMirrorsM, double defaultSteerRatio) {
+        return new VehicleProfile(
+                this.id, this.displayName,
+                this.fnWhlSpd11, this.fnSas11, this.fnGear, this.gearMinLen,
+                this.gearByteIndex, this.gearBitShift, this.readyByteIndex,
+                this.fnSpeed, this.fnEsp12, this.fnPas11,
+                wheelbaseM, trackM, rearTrackM, effectiveRearTrackM,
+                rearOverhangM, frontOverhangM, widthMirrorsM, defaultSteerRatio,
+                fx, fy, k1, k2, cx, cy,
+                pitchDeg, rollDeg, yawDeg, camZ, camX, minVPx, bumperVEdge, bumperVArch, true);
+    }
+
+    /** True if this profile has identical optical, bumper, and body dimensions to {@code o}. */
+    public boolean sameGeometryAs(VehicleProfile o) {
+        if (this == o) return true;
+        if (o == null || !this.id.equals(o.id)) return false;
+        return Float.compare(fx, o.fx) == 0
+                && Float.compare(fy, o.fy) == 0
+                && Float.compare(k1, o.k1) == 0
+                && Float.compare(k2, o.k2) == 0
+                && Float.compare(cx, o.cx) == 0
+                && Float.compare(cy, o.cy) == 0
+                && Float.compare(pitchDeg, o.pitchDeg) == 0
+                && Float.compare(rollDeg, o.rollDeg) == 0
+                && Float.compare(yawDeg, o.yawDeg) == 0
+                && Float.compare(camZ, o.camZ) == 0
+                && Float.compare(camX, o.camX) == 0
+                && Float.compare(minVPx, o.minVPx) == 0
+                && Float.compare(bumperVEdge, o.bumperVEdge) == 0
+                && Float.compare(bumperVArch, o.bumperVArch) == 0
+                && Double.compare(wheelbaseM, o.wheelbaseM) == 0
+                && Double.compare(trackM, o.trackM) == 0
+                && Double.compare(rearTrackM, o.rearTrackM) == 0
+                && Double.compare(effectiveRearTrackM, o.effectiveRearTrackM) == 0
+                && Double.compare(rearOverhangM, o.rearOverhangM) == 0
+                && Double.compare(frontOverhangM, o.frontOverhangM) == 0
+                && Double.compare(widthMirrorsM, o.widthMirrorsM) == 0
+                && Double.compare(defaultSteerRatio, o.defaultSteerRatio) == 0;
     }
 
     public static VehicleProfile forDevice(String buildProduct, String boardPlatform) {

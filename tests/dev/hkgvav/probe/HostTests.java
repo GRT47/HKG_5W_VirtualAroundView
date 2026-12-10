@@ -190,6 +190,8 @@ public final class HostTests {
         testVavMeshAndToroidalGeometry();
         testOdometrySyntheticAndTroughReversal();
         testOdometryHighTroughAndPlateauReversal();
+        testOdometryStandstillDeadzone();
+        testOdometryAbsTailCut();
         testSteerRatioAndWheelDiffFusion();
         testOnlineSteerCalibratorAndTuning();
         testRun3HscanOdometryReplay();
@@ -201,6 +203,7 @@ public final class HostTests {
         testCanIncompatibilityGuard();
         testPreviewSizePlatformPolicy();
         testVehicleProfileAndIkpe2CanDecoding();
+        testCalibrationOverride();
         testDashboardModelParity();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
@@ -226,11 +229,11 @@ public final class HostTests {
             if (alpha > maxFuseAlpha) maxFuseAlpha = alpha;
             check(uN >= 0.0f && uN <= 1.0f, "fuse uN in [0,1]");
             check(vN >= 0.0f && vN <= 1.0f, "fuse vN in [0,1]");
-            check(alpha >= 0.0f && alpha <= VavMesh.FUSE_MAX_ALPHA + 0.001f, "fuse alpha in [0,0.98]: " + alpha);
-            check(qDepth >= 0.079f && qDepth <= 0.991f, "fuse qDepth in [0.08,0.99]");
+            check(alpha >= 0.0f && alpha <= VavMesh.FUSE_MAX_ALPHA + 0.001f, "fuse alpha in [0,0.74]: " + alpha);
+            check(qDepth >= 0.049f && qDepth <= 0.991f, "fuse qDepth in [0.05,0.99]");
         }
-        check(maxFuseAlpha > 0.94f, "fuse peak alpha > 0.94 for crisp overwrite: " + maxFuseAlpha);
-        // Verify qDepth sweet spot near (-0.866 - 0.58, 0) beats far edge & bumper edge
+        check(maxFuseAlpha > 0.70f, "fuse peak alpha > 0.70 for crisp overwrite: " + maxFuseAlpha);
+        // Verify qDepth sweet spot near (-0.76 - 0.58, 0) beats far edge & bumper edge
         int cols = VavMesh.FUSE_NY + 1;
         float sweetDepth = 1.0f;
         float farDepth = 0.0f;
@@ -243,7 +246,7 @@ public final class HostTests {
             if (Math.abs(dBeh - 0.58) < 0.25 && qd < sweetDepth) {
                 sweetDepth = qd;
             }
-            if (dBeh > 1.70 && fuse.vertices[b + 4] > 0.0f && qd > farDepth) {
+            if (dBeh > 1.45 && fuse.vertices[b + 4] > 0.0f && qd > farDepth) {
                 farDepth = qd;
             }
             if (dBeh < 0.28 && fuse.vertices[b + 4] > 0.0f && qd > nearDepth) {
@@ -261,7 +264,7 @@ public final class HostTests {
             float alpha = wedge.vertices[b + 4];
             check(uN >= 0.0f && uN <= 1.0f, "wedge uN in [0,1]");
             check(vN >= 0.0f && vN <= 1.0f, "wedge vN in [0,1]");
-            check(alpha >= 0.0f && alpha <= 0.681f, "wedge alpha in [0,0.68]");
+            check(alpha >= 0.0f && alpha <= 0.781f, "wedge alpha in [0,0.78]");
         }
 
         // Verify all emitted triangles have interior content and low midpoint projection error
@@ -341,7 +344,7 @@ public final class HostTests {
 
         check(uvL[0] < VavCalibration.CX && uvR[0] > VavCalibration.CX, "mirror horizontal convention at 1m");
         double span1m = uvR[0] - uvL[0];
-        check(span1m > 620.0 && span1m < 720.0, "1m 2.0m-span plausible: " + span1m);
+        check(span1m > 500.0 && span1m < 640.0, "1m 2.0m-span plausible: " + span1m);
         check(uvM[1] > 380.0 && uvM[1] < 450.0, "1m vertical coord plausible: " + uvM[1]);
 
         double[] uvMPlus2 = new double[2];
@@ -1635,5 +1638,182 @@ public final class HostTests {
         check(RecordingPolicy.SW_PRIMARY_BITRATE == 550_000, "SoftAVCEncoder primary bitrate lowered to 550kbps");
 
         System.out.println("HostTests: VehicleProfile & IKPE2 CAN/optics OK");
+    }
+
+    private static void testCalibrationOverride() throws Exception {
+        // 1) Valid partial JSON override for de22ev
+        String partial = "{ \"enabled\": true, \"profile_id\": \"de22ev\", "
+                + "\"pitch_deg\": 41.5, \"cam_z\": 0.90, \"bumper_v_edge\": 615.0, \"bumper_v_arch\": 18.0 }";
+        VehicleProfile ov = CalibrationOverride.parseAndApply(VehicleProfile.NIRO_EV, partial);
+        check(ov != VehicleProfile.NIRO_EV && ov.isOverride, "override returns new overridden profile");
+        check("de22ev".equals(ov.id), "override preserves de22ev id");
+        checkClose(ov.pitchDeg, 41.5, 1e-4, "override pitchDeg");
+        checkClose(ov.camZ, 0.90, 1e-4, "override camZ");
+        checkClose(ov.bumperVEdge, 615.0, 1e-4, "override bumperVEdge");
+        checkClose(ov.bumperVArch, 18.0, 1e-4, "override bumperVArch");
+        checkClose(ov.fx, VehicleProfile.NIRO_EV.fx, 1e-4, "unspecified fx preserved from base");
+        check(ov.fnWhlSpd11 == VehicleProfile.NIRO_EV.fnWhlSpd11, "CAN mapping preserved");
+
+        VavMesh defMesh = VavMesh.get();
+        VavMesh ovMesh = VavMesh.forProfileAndPitch(ov, 0.0);
+        check(ovMesh != defMesh && ovMesh.vehicleProfile == ov && ovMesh.fuse.indexCount > 100,
+                "VavMesh builds separate cached mesh for override: " + ovMesh.fuse.indexCount);
+        check(VavMesh.forProfileAndPitch(ov, 0.0) == ovMesh, "VavMesh caches identical override geometry");
+
+        // 2) Profile mismatch & disabled & wildcard
+        String wrongProf = "{ \"profile_id\": \"ikpe2\", \"pitch_deg\": 20.0 }";
+        check(CalibrationOverride.parseAndApply(VehicleProfile.NIRO_EV, wrongProf) == VehicleProfile.NIRO_EV,
+                "mismatched profile_id returns base unchanged");
+        check(CalibrationOverride.parseAndApply(VehicleProfile.IKPE2, wrongProf).isOverride,
+                "matching ikpe2 profile applies cleanly");
+
+        String wild = "{ \"profile_id\": \"*\", \"yaw_deg\": 0.5 }";
+        VehicleProfile wildNiro = CalibrationOverride.parseAndApply(VehicleProfile.NIRO_EV, wild);
+        check(wildNiro.isOverride && Math.abs(wildNiro.yawDeg - 0.5f) < 1e-4f, "wildcard profile applies");
+
+        String disabled = "{ \"enabled\": false, \"profile_id\": \"de22ev\", \"pitch_deg\": 41.0 }";
+        check(CalibrationOverride.parseAndApply(VehicleProfile.NIRO_EV, disabled) == VehicleProfile.NIRO_EV,
+                "enabled=false returns base");
+
+        // 3) Out-of-range clamping & malformed JSON
+        String extreme = "{ \"fx\": 99999, \"cam_z\": -5.0, \"pitch_deg\": 999, \"k1\": -9.0 }";
+        VehicleProfile clamped = CalibrationOverride.parseAndApply(VehicleProfile.NIRO_EV, extreme);
+        check(clamped.isOverride
+                && clamped.fx <= 2000.0f && clamped.fx >= 120.0f
+                && clamped.camZ >= 0.25f && clamped.camZ <= 2.50f
+                && clamped.pitchDeg <= 75.0f && clamped.k1 >= -1.0f,
+                "out-of-range values strictly clamped");
+        check(CalibrationOverride.parseAndApply(VehicleProfile.NIRO_EV, "{broken") == VehicleProfile.NIRO_EV,
+                "malformed JSON safely returns base");
+        check(CalibrationOverride.parseAndApply(VehicleProfile.NIRO_EV, "") == VehicleProfile.NIRO_EV,
+                "empty JSON safely returns base");
+
+        // 4) toJson roundtrip & file mtime cache / delete revert
+        String jsonRt = CalibrationOverride.toJson(ov);
+        VehicleProfile rt = CalibrationOverride.parseAndApply(VehicleProfile.NIRO_EV, jsonRt);
+        check(rt.sameGeometryAs(ov), "toJson roundtrip preserves all geometry");
+
+        File tmp = File.createTempFile("vav_cal_ov_", ".json");
+        try {
+            CalibrationOverride.clearCache();
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp);
+            fos.write(jsonRt.getBytes("UTF-8"));
+            fos.close();
+            VehicleProfile f1 = CalibrationOverride.loadFromFile(VehicleProfile.NIRO_EV, tmp);
+            check(f1.sameGeometryAs(ov), "loadFromFile reads override");
+            VehicleProfile f2 = CalibrationOverride.loadFromFile(VehicleProfile.NIRO_EV, tmp);
+            check(f2 == f1, "loadFromFile returns cached instance on same mtime/size");
+
+            tmp.delete();
+            VehicleProfile f3 = CalibrationOverride.loadFromFile(VehicleProfile.NIRO_EV, tmp);
+            check(f3 == VehicleProfile.NIRO_EV && !f3.isOverride, "deleted override file reverts to base");
+        } finally {
+            if (tmp.exists()) tmp.delete();
+            CalibrationOverride.clearCache();
+        }
+        System.out.println("HostTests: CalibrationOverride OK");
+    }
+
+    private static void testOdometryStandstillDeadzone() {
+        OdometryTracker odom = new OdometryTracker();
+        CanSignals.Snapshot s = new CanSignals.Snapshot();
+        OdometryTracker.Pose p = new OdometryTracker.Pose();
+        s.gear = 7;
+        s.sasDeg = 470.0;
+        double[] decay = { 0.19, 0.16, 0.12, 0.09, 0.06, 0.06, 0.06, 0.03 };
+        for (int i = 0; i < decay.length; i++) {
+            s.whlRl = s.whlRr = decay[i];
+            odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, i * 100L);
+        }
+        odom.latest(p);
+        checkClose(p.x, 0.0, 1e-6, "standstill ABS decay (<0.20 kph) produces zero X drift");
+        checkClose(p.psi, 0.0, 1e-6, "standstill ABS decay (<0.20 kph) produces zero yaw drift");
+        checkClose(p.cumDistM, 0.0, 1e-6, "standstill ABS decay produces zero cumDistM");
+
+        // Reversal still triggers on decay tail, and real movement >= 0.20 kph integrates immediately
+        s.gear = 5;
+        s.whlRl = s.whlRr = 0.12;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, 900L);
+        odom.latest(p);
+        check(p.reversalCount == 1, "gear shift on standstill decay tail triggers clean reversal");
+
+        s.sasDeg = 0.0;
+        s.whlRl = s.whlRr = 1.80;
+        for (int i = 1; i <= 5; i++) {
+            odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, 900L + i * 200L);
+        }
+        odom.latest(p);
+        check(p.x > 0.45 && p.cumDistM > 0.45, "real motion >= 0.20 kph integrates forward cleanly: x=" + p.x);
+        System.out.println("HostTests: OdometryStandstillDeadzone OK");
+    }
+
+    private static void testOdometryAbsTailCut() {
+        OdometryTracker odom = new OdometryTracker();
+        CanSignals.Snapshot s = new CanSignals.Snapshot();
+        OdometryTracker.Pose p = new OdometryTracker.Pose();
+
+        // 1) Genuine deceleration into ABS 60-tooth 1/t timeout tail (dt / dinv < 0.085)
+        s.gear = 7;
+        s.sasDeg = 0.0;
+        s.whlRl = s.whlRr = 1.50;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, 0L);
+        s.whlRl = s.whlRr = 0.70; // 250ms, dt/dinv ~ 0.0911 -> still genuine rolling
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, 250L);
+        odom.latest(p);
+        double xBeforeTail = p.x;
+        double distBeforeTail = p.cumDistM;
+        check(distBeforeTail > 0.03, "initial decel integrates before ABS tail: dist=" + distBeforeTail);
+
+        // Fast 100ms 1/t drops: 0.70 -> 0.50 (dt/dinv=0.0486) -> 0.35 -> 0.25 must freeze x & speedKph
+        double[] tail = { 0.50, 0.35, 0.25 };
+        for (int i = 0; i < tail.length; i++) {
+            s.whlRl = s.whlRr = tail[i];
+            odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, 350L + i * 100L);
+            odom.latest(p);
+            checkClose(p.x, xBeforeTail, 1e-6, "ABS 1/t tail freezes x at step " + i);
+            checkClose(p.cumDistM, distBeforeTail, 1e-6, "ABS 1/t tail freezes cumDistM at step " + i);
+            checkClose(p.speedKph, 0.0, 1e-6, "ABS 1/t tail zeros pose.speedKph at step " + i);
+        }
+
+        // 2) Accelerating exits inAbsTail cleanly and resumes integration
+        s.whlRl = s.whlRr = 1.40;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, 650L);
+        odom.latest(p);
+        check(p.x < xBeforeTail - 0.02 && p.speedKph > 1.39, "accelerating exits ABS tail: x=" + p.x);
+
+        // Re-enter ABS tail then verify gear reversal clears inAbsTail
+        s.whlRl = s.whlRr = 0.45;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, 750L);
+        odom.latest(p);
+        checkClose(p.speedKph, 0.0, 1e-6, "re-entered ABS tail at 0.45 kph");
+        double xAtShift = p.x;
+        s.gear = 5;
+        s.whlRl = s.whlRr = 0.15;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, 850L);
+        s.whlRl = s.whlRr = 1.20;
+        odom.onTelemetry(CanSignals.FN_WHL_SPD11, s, 950L);
+        odom.latest(p);
+        check(p.reversalCount == 1 && p.x > xAtShift + 0.01 && p.speedKph > 1.19,
+                "gear reversal clears ABS tail and moves forward");
+
+        // 3) Genuine slow deceleration (250ms intervals, dt/dinv > 0.20 > 0.085) must NOT be cut
+        OdometryTracker gentle = new OdometryTracker();
+        CanSignals.Snapshot sg = new CanSignals.Snapshot();
+        OdometryTracker.Pose pg = new OdometryTracker.Pose();
+        sg.gear = 7;
+        sg.sasDeg = 0.0;
+        double[] slowDecel = { 0.70, 0.60, 0.50 };
+        double prevDist = 0.0;
+        for (int i = 0; i < slowDecel.length; i++) {
+            sg.whlRl = sg.whlRr = slowDecel[i];
+            gentle.onTelemetry(CanSignals.FN_WHL_SPD11, sg, i * 250L);
+            gentle.latest(pg);
+            if (i > 0) {
+                check(pg.cumDistM > prevDist + 0.02 && pg.speedKph > 0.45,
+                        "genuine gentle decel not cut at step " + i + ": dist=" + pg.cumDistM);
+            }
+            prevDist = pg.cumDistM;
+        }
+        System.out.println("HostTests: OdometryAbsTailCut OK");
     }
 }
