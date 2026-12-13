@@ -103,6 +103,8 @@ public final class VavGlEngine {
     private volatile boolean eglHasRgb565 = true;
     private boolean glResourcesReady;
     private int boundGen;
+    private boolean recFboPending;
+    private long recFboPtsNs;
 
     private VavGlEngine() {
     }
@@ -684,6 +686,7 @@ public final class VavGlEngine {
 
     private void attachRecorderOnGlThread(VavVideoRecorder rec) {
         detachEncoderOnGlThread("replace");
+        recFboPending = false;
         activeRecorder = rec;
         ProbeSession sess = renderer.currentSession();
         if (sess != null) {
@@ -692,14 +695,31 @@ public final class VavGlEngine {
     }
 
     private void detachEncoderOnGlThread(String reason) {
+        recFboPending = false;
         VavVideoRecorder rec = activeRecorder;
         activeRecorder = null;
-        ProbeSession sess = renderer.currentSession();
-        if (sess != null) {
-            sess.setRecordingActive(false);
-        }
         if (rec != null) {
             rec.stopAsync(reason);
+        } else {
+            ProbeSession sess = renderer.currentSession();
+            if (sess != null) {
+                sess.setRecordingActive(false);
+            }
+        }
+    }
+
+    private void completePendingEncoderReadbackOnGlThread() {
+        if (!recFboPending) {
+            return;
+        }
+        recFboPending = false;
+        VavVideoRecorder rec = activeRecorder;
+        if (rec == null || !rec.isActive()) {
+            return;
+        }
+        ByteBuffer rb = rec.readbackBuffer();
+        if (renderer.readbackEncoderFbo(rec.width(), rec.height(), rb)) {
+            rec.submitRgbaFrame(rb, recFboPtsNs);
         }
     }
 
@@ -713,43 +733,49 @@ public final class VavGlEngine {
                     }
                     return;
                 }
-                if (renderer.consumeQueuedFrameOnGlThread()) {
-                    renderer.drawLatchedFrameOnGlThread();
-                    swapBuffersOnGlThread();
+                boolean shouldDraw = renderer.consumeQueuedFrameOnGlThread();
+                if (!shouldDraw) {
+                    completePendingEncoderReadbackOnGlThread();
+                    return;
+                }
+                if (recFboPending) {
+                    completePendingEncoderReadbackOnGlThread();
+                }
+                boolean didFuse = renderer.drawLatchedFrameOnGlThread();
+                swapBuffersOnGlThread();
 
-                    boolean dispatchRecInit = false;
-                    ProbeSession sessForRec = null;
-                    synchronized (stateLock) {
-                        if (sessionActive && activeGen == sessionGen
-                                && recordVideoWanted && !recorderStartDispatched
-                                && renderer.frameCount() >= 2L) {
-                            sessForRec = renderer.currentSession();
-                            if (sessForRec != null && sessForRec.isActive()) {
-                                recorderStartDispatched = true;
-                                dispatchRecInit = true;
-                            }
+                boolean dispatchRecInit = false;
+                ProbeSession sessForRec = null;
+                synchronized (stateLock) {
+                    if (sessionActive && activeGen == sessionGen
+                            && recordVideoWanted && !recorderStartDispatched
+                            && renderer.frameCount() >= 2L) {
+                        sessForRec = renderer.currentSession();
+                        if (sessForRec != null && sessForRec.isActive()) {
+                            recorderStartDispatched = true;
+                            dispatchRecInit = true;
                         }
                     }
-                    if (dispatchRecInit) {
-                        launchRecorderInit(activeGen, sessForRec);
-                    }
+                }
+                if (dispatchRecInit) {
+                    launchRecorderInit(activeGen, sessForRec);
+                }
 
-                    VavVideoRecorder rec = activeRecorder;
-                    if (rec != null) {
-                        long nowMs = SystemClock.uptimeMillis();
-                        if (!isGenActive(activeGen)) {
-                            detachEncoderOnGlThread("gen_inactive");
-                        } else if (rec.isDurationExceeded(nowMs)) {
-                            detachEncoderOnGlThread("max_duration");
-                        } else if (!rec.isActive()) {
-                            detachEncoderOnGlThread("encoder_stopped");
-                        } else {
-                            long nowNs = System.nanoTime();
-                            if (rec.shouldAcceptFrame(nowNs)) {
-                                ByteBuffer rb = rec.readbackBuffer();
-                                if (renderer.drawEncoderFrameToFboAndReadback(rec.width(), rec.height(), rb)) {
-                                    rec.submitRgbaFrame(rb, nowNs);
-                                }
+                VavVideoRecorder rec = activeRecorder;
+                if (rec != null) {
+                    long nowMs = SystemClock.uptimeMillis();
+                    if (!isGenActive(activeGen)) {
+                        detachEncoderOnGlThread("gen_inactive");
+                    } else if (rec.isDurationExceeded(nowMs)) {
+                        detachEncoderOnGlThread("max_duration");
+                    } else if (!rec.isActive()) {
+                        detachEncoderOnGlThread("encoder_stopped");
+                    } else if (!recFboPending) {
+                        long nowNs = System.nanoTime();
+                        if ((!didFuse || rec.isOverdue(nowNs)) && rec.shouldAcceptFrame(nowNs)) {
+                            if (renderer.drawEncoderFrameToFbo(rec.width(), rec.height())) {
+                                recFboPending = true;
+                                recFboPtsNs = nowNs;
                             }
                         }
                     }
@@ -951,6 +977,7 @@ public final class VavGlEngine {
 
     private void recoverLostContextOnGlThread() {
         detachEncoderOnGlThread("context_lost");
+        recFboPending = false;
         glResourcesReady = false;
         renderer.onGlContextLost();
         detachWindowSurfaceOnGlThread();

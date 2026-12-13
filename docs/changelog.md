@@ -4,6 +4,23 @@
 
 # 버전별 변경 이력
 
+## v0.5.18 — 간헐적 끊김·야간 부하·GC 멈춤 개선 & 실시간 녹화 상태(`녹화중`·`저장중`·`저장 완료`) 표시
+
+- **2단계 비동기 녹화 FBO/리드백 파이프라인 ([VavGlEngine.java](../vav-probe/src/dev/hkgvav/probe/VavGlEngine.java) + [VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [VavVideoRecorder.java](../vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java))**:
+  - USB 녹화 중 화면 표시 직후 동기식 `glReadPixels()` 호출이 Mali-400 파이프라인 전체를 멈추는 현상을 없애기 위해, FBO 렌더(`drawEncoderFrameToFbo`)와 픽셀 리드백(`readbackEncoderFbo`)을 분리하고 스킵되는 홀수 필드 유휴 시간(또는 다음 프레임 전)에 `non-fuse` 프레임 우선(`isOverdue` 시 퓨즈 프레임 허용)으로 리드백을 분산했습니다.
+- **야간 `FS_WEDGE` OES 텍스처 조회 절감 & HUD 핑퐁 더블 버퍼 ([VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java))**:
+  - 매 30fps 프레임마다 실행되던 `FS_WEDGE`의 어두운 픽셀 4-tap 다크 헤일로 검사 분기를 제거해 야간 바닥 OES 조회를 절반으로 줄이고, `FS_FUSE`(키프레임 전용)의 다크 헤일로 임계값을 `< 0.26` → `< 0.20`으로 조였습니다.
+  - HUD 배지 텍스처를 2장 핑퐁 더블 버퍼(`texHudIds[2]`)로 교체하고 갱신 주기를 `250 ms` → `500 ms`로 늘려 `texSubImage2D` GPU 동기 스톨을 제거했습니다.
+- **제로-할당 `telemetry.csv` & HUD 포매팅 ([ProbeSession.java](../vav-probe/src/dev/hkgvav/probe/ProbeSession.java))**:
+  - `debug_logging=true` 주행 시 초당 수십~수백 회 호출되던 `String.format` / `getBytes()` 힙 할당을 재사용 `StringBuilder`(`csvSb`, `hudSb`) 및 `csvByteBuf`로 교체해 `70~150 ms` Dalvik Stop-The-World GC 멈춤을 제거했습니다.
+- **`FramePacer` 벽시계 기반 더블 드롭 방지 & 적응 완화 ([FramePacer.java](../vav-probe/src/dev/hkgvav/probe/FramePacer.java))**:
+  - GL/GC 지터로 인해 `>= 38 ms` 경과 후 지연 도착한 홀수 필드가 연쇄 스킵되어 `67~83 ms` 더블 드롭이 발생하지 않도록 벽시계 스톨 복구(`shouldRenderTimestamp(tsNs, wallNowNs)`)를 추가하고, 주기 적응 스텝을 `err >> 2` → `err >> 3`으로 완화해 `RESYNC_GAP_NS` 초과 시 `pairPeriodNs`를 `33.33 ms`로 초기화합니다.
+- **실시간 녹화 상태(`녹화중` · `저장중` · `저장 완료`) 배지 & 종료 배너 ([VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [ReadyBanner.java](../vav-probe/src/dev/hkgvav/probe/ReadyBanner.java) + [VavVideoRecorder.java](../vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java) + [ProbeSession.java](../vav-probe/src/dev/hkgvav/probe/ProbeSession.java) + [RecordingPolicy.java](../vav-probe/src/dev/hkgvav/probe/RecordingPolicy.java))**:
+  - 후진 중 좌측 카메라 화면 우상단에 핑퐁 더블 버퍼 기반 인-GL 상태 배지(`녹화중 MM:SS` 빨간 점멸 → `녹화 종료 · 저장중...` → `저장 완료`)를 표시합니다 (`forEncoder` 패스 제외로 저장 `.mp4`에는 미혼입).
+  - 후진 종료/녹화 정지 직후에는 [ReadyBanner.java](../vav-probe/src/dev/hkgvav/probe/ReadyBanner.java) 상단 오버레이를 상태별 색상(황색 `녹화 종료 · 저장중...`, 녹색 `녹화 저장 완료 (용량 · 시간)`, 회색 `짧은 구간 미저장`, 적색 `실패`)으로 자동 표시·해제합니다.
+
+---
+
 ## v0.5.17 — DE22EV 6-제약 광학 재보정 · ABS `1/t` 꼬리 컷 · ES 2.0 Quality-Gated Z-Lock · PGS 검은 테두리 차단 · USB 무빌드 보정(`cal_override.json`) & Cal Studio
 
 - **DE22EV 6-제약 광학 재보정 ([VavCalibration.java](../vav-probe/src/dev/hkgvav/probe/VavCalibration.java))**:

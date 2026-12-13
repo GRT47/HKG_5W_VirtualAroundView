@@ -50,6 +50,13 @@ public final class RecordingPolicy {
     public static final long MIN_KEEP_BYTES = 16L * 1024L;
     public static final long MAX_DURATION_MS = 10L * 60L * 1000L;
 
+    public static final int REC_STATE_IDLE = 0;
+    public static final int REC_STATE_RECORDING = 1;
+    public static final int REC_STATE_SAVING = 2;
+    public static final int REC_STATE_SAVED = 3;
+    public static final int REC_STATE_DISCARDED = 4;
+    public static final int REC_STATE_FAILED = 5;
+
     private static final AtomicInteger CLIP_SEQ = new AtomicInteger(0);
 
     private RecordingPolicy() {
@@ -229,6 +236,63 @@ public final class RecordingPolicy {
                 totalBytes -= len;
                 remaining--;
             }
+        }
+    }
+
+    public static String formatDurationMmSs(long elapsedMs) {
+        long sec = Math.max(0L, elapsedMs / 1000L);
+        long mm = sec / 60L;
+        long ss = sec % 60L;
+        return String.format(Locale.US, "%02d:%02d", mm, ss);
+    }
+
+    public static String formatSizeMb(long bytes) {
+        if (bytes < 0L) bytes = 0L;
+        if (bytes < 1024L * 1024L) {
+            return (bytes / 1024L) + "KB";
+        }
+        return String.format(Locale.US, "%.1fMB", bytes / (1024.0 * 1024.0));
+    }
+
+    public static String formatBadgeText(int state, long elapsedMs) {
+        switch (state) {
+            case REC_STATE_RECORDING:
+                return "녹화중 " + formatDurationMmSs(elapsedMs);
+            case REC_STATE_SAVING:
+                return "녹화 종료 · 저장중...";
+            case REC_STATE_SAVED:
+                return "저장 완료";
+            case REC_STATE_DISCARDED:
+                return "녹화 종료 (미저장)";
+            case REC_STATE_FAILED:
+                return "녹화 저장 실패";
+            default:
+                return "";
+        }
+    }
+
+    public static String formatBannerText(int state, long bytes, long elapsedMs, boolean partial) {
+        switch (state) {
+            case REC_STATE_RECORDING:
+                return "녹화 시작";
+            case REC_STATE_SAVING:
+                return "녹화 종료 · 저장중...";
+            case REC_STATE_SAVED: {
+                String prefix = partial ? "녹화 부분 저장 완료" : "녹화 저장 완료";
+                long sec = Math.max(0L, elapsedMs / 1000L);
+                if (bytes > 0L && sec > 0L) {
+                    return prefix + " (" + formatSizeMb(bytes) + " · " + sec + "초)";
+                } else if (bytes > 0L) {
+                    return prefix + " (" + formatSizeMb(bytes) + ")";
+                }
+                return prefix;
+            }
+            case REC_STATE_DISCARDED:
+                return "녹화 종료 (짧은 구간 미저장)";
+            case REC_STATE_FAILED:
+                return "녹화 종료 · 저장 실패";
+            default:
+                return "";
         }
     }
 }

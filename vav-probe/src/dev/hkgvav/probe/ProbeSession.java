@@ -76,8 +76,13 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     private final long maxDurationMs;
     private final long maxSessionBytes;
 
+    private static final char[] HEX_UPPER = "0123456789ABCDEF".toCharArray();
+
     private final List<String> events = new ArrayList<String>();
     private final StringBuilder extraDiag = new StringBuilder();
+    private final StringBuilder csvSb = new StringBuilder(160);
+    private byte[] csvByteBuf = new byte[256];
+    private final StringBuilder hudSb = new StringBuilder(128);
     private final CanSignals signals;
     private final CanSignals.Snapshot hudSnap = new CanSignals.Snapshot();
     private final OdometryTracker odometry = new OdometryTracker();
@@ -117,7 +122,9 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     private volatile float liveFps;
     private volatile String activeCallbackKind = "none";
     private volatile boolean fallbackTriggered;
-    private volatile boolean recordingActive;
+    private volatile int recordingState = RecordingPolicy.REC_STATE_IDLE;
+    private volatile long recordingStartUptimeMs;
+    private volatile long recordingStateChangedMs;
     private volatile String frame0Summary = "none";
     private volatile String stopReason = "";
     private volatile String systemDiag = "";
@@ -390,12 +397,41 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         this.perf.markFallbackTriggered();
     }
 
+    public void setRecordingState(int state) {
+        long now = SystemClock.uptimeMillis();
+        this.recordingState = state;
+        this.recordingStateChangedMs = now;
+        if (state == RecordingPolicy.REC_STATE_RECORDING) {
+            this.recordingStartUptimeMs = now;
+        }
+    }
+
     public void setRecordingActive(boolean active) {
-        this.recordingActive = active;
+        if (active) {
+            setRecordingState(RecordingPolicy.REC_STATE_RECORDING);
+        } else if (this.recordingState == RecordingPolicy.REC_STATE_RECORDING) {
+            setRecordingState(RecordingPolicy.REC_STATE_IDLE);
+        }
     }
 
     public boolean isRecordingActive() {
-        return recordingActive;
+        return recordingState == RecordingPolicy.REC_STATE_RECORDING;
+    }
+
+    public int recordingState() {
+        return recordingState;
+    }
+
+    public long recordingStartUptimeMs() {
+        return recordingStartUptimeMs;
+    }
+
+    public long recordingStateChangedMs() {
+        return recordingStateChangedMs;
+    }
+
+    public Context appContext() {
+        return appContext;
     }
 
     public synchronized void dumpLogcatNow(String label) {
@@ -421,44 +457,82 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     public String hudLine() {
         signals.snapshotInto(hudSnap);
         CanSignals.Snapshot s = hudSnap;
-        if (odometry.isCanIncompatible()) {
-            if (liveMode && !fallbackTriggered) {
-                String recPrefix = recordingActive ? "REC | " : "";
-                return String.format(Locale.US,
-                        "%sVAV 0.5.17 | A:%.0f R:%.0f D:%d | CAN UNSUPPORTED (WHL ERR)",
-                        recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops());
+        synchronized (hudSb) {
+            hudSb.setLength(0);
+            if (odometry.isCanIncompatible()) {
+                if (liveMode && !fallbackTriggered) {
+                    int rSt = recordingState;
+                    if (rSt == RecordingPolicy.REC_STATE_RECORDING) hudSb.append("REC | ");
+                    else if (rSt == RecordingPolicy.REC_STATE_SAVING) hudSb.append("SAVE | ");
+                    hudSb.append("VAV 0.5.18 | A:");
+                    appendFixed(hudSb, perf.liveArrFps(), 0);
+                    hudSb.append(" R:");
+                    appendFixed(hudSb, perf.liveRenFps(), 0);
+                    hudSb.append(" D:").append(perf.camDrops())
+                         .append(" | CAN UNSUPPORTED (WHL ERR)");
+                    return hudSb.toString();
+                }
+                hudSb.append("VAV 0.5.18 ").append(shortModeTag())
+                     .append(" | RX:").append(rxFrames)
+                     .append(" SAVE:").append(savedFrames)
+                     .append(" | CAN UNSUPPORTED (WHL ERR)");
+                return hudSb.toString();
             }
-            return String.format(Locale.US,
-                    "VAV 0.5.17 %s | RX:%d SAVE:%d | CAN UNSUPPORTED (WHL ERR)",
-                    shortModeTag(), rxFrames, savedFrames);
+            double kph = Double.isNaN(s.whlRl) || Double.isNaN(s.whlRr)
+                    ? 0.0
+                    : 0.5 * (s.whlRl + s.whlRr);
+            if (liveMode && !fallbackTriggered) {
+                int rSt = recordingState;
+                if (rSt == RecordingPolicy.REC_STATE_RECORDING) hudSb.append("REC | ");
+                else if (rSt == RecordingPolicy.REC_STATE_SAVING) hudSb.append("SAVE | ");
+                hudSb.append("VAV 0.5.18 | A:");
+                appendFixed(hudSb, perf.liveArrFps(), 0);
+                hudSb.append(" R:");
+                appendFixed(hudSb, perf.liveRenFps(), 0);
+                hudSb.append(" D:").append(perf.camDrops())
+                     .append(" | F:");
+                appendFixed(hudSb, perf.lastFuseP95Ms(), 0);
+                hudSb.append(" N:");
+                appendFixed(hudSb, perf.lastNonFuseP95Ms(), 0);
+                hudSb.append("ms | G:");
+                appendGearTag(hudSb, s.gear);
+                hudSb.append(' ');
+                appendFixed(hudSb, kph, 1);
+                hudSb.append(" | SR:");
+                appendFixed(hudSb, cfg.effectiveSteerRatio, 1);
+                if ("auto".equalsIgnoreCase(cfg.steerRatioMode)) {
+                    hudSb.append(cfg.steerAutoLearned ? 'a' : '*');
+                }
+                return hudSb.toString();
+            }
+            hudSb.append("VAV 0.5.18 ").append(shortModeTag())
+                 .append(" | RX:").append(rxFrames)
+                 .append(" SAVE:").append(savedFrames)
+                 .append(" | G:");
+            appendGearTag(hudSb, s.gear);
+            hudSb.append(' ');
+            appendFixed(hudSb, kph, 2);
+            hudSb.append("kph | SAS:");
+            if (Double.isNaN(s.sasDeg) || Double.isInfinite(s.sasDeg)) {
+                hudSb.append("---");
+            } else {
+                long rounded = Math.round(s.sasDeg);
+                if (rounded >= 0L) hudSb.append('+');
+                hudSb.append(rounded);
+            }
+            hudSb.append("deg");
+            return hudSb.toString();
         }
-        String gStr;
-        switch (s.gear) {
-            case 0: gStr = "P"; break;
-            case 5: gStr = "D"; break;
-            case 6: gStr = "N"; break;
-            case 7: gStr = "R"; break;
-            default: gStr = s.gear < 0 ? "-" : String.valueOf(s.gear); break;
+    }
+
+    private static void appendGearTag(StringBuilder sb, int gear) {
+        switch (gear) {
+            case 0: sb.append('P'); break;
+            case 5: sb.append('D'); break;
+            case 6: sb.append('N'); break;
+            case 7: sb.append('R'); break;
+            default: sb.append(gear < 0 ? "-" : String.valueOf(gear)); break;
         }
-        double kph = Double.isNaN(s.whlRl) || Double.isNaN(s.whlRr)
-                ? 0.0
-                : 0.5 * (s.whlRl + s.whlRr);
-        String sasStr = Double.isNaN(s.sasDeg) ? "---" : String.format(Locale.US, "%+.0f", s.sasDeg);
-        if (liveMode && !fallbackTriggered) {
-            String recPrefix = recordingActive ? "REC | " : "";
-            String srSuffix = "auto".equalsIgnoreCase(cfg.steerRatioMode)
-                    ? (cfg.steerAutoLearned ? "a" : "*")
-                    : "";
-            return String.format(Locale.US,
-                    "%sVAV 0.5.17 | A:%.0f R:%.0f D:%d | F:%.0f N:%.0fms | G:%s %.1f | SR:%.1f%s",
-                    recPrefix, perf.liveArrFps(), perf.liveRenFps(), perf.camDrops(),
-                    perf.lastFuseP95Ms(), perf.lastNonFuseP95Ms(), gStr, kph,
-                    cfg.effectiveSteerRatio, srSuffix);
-        }
-        String modeTag = shortModeTag();
-        return String.format(Locale.US,
-                "VAV 0.5.17 %s | RX:%d SAVE:%d | G:%s %.2fkph | SAS:%sdeg",
-                modeTag, rxFrames, savedFrames, gStr, kph, sasStr);
     }
 
     private String shortModeTag() {
@@ -698,29 +772,77 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
             }
         }
         int wireFn = (s.rawFn >= 0) ? s.rawFn : fn;
-        String line = String.format(Locale.US,
-                "%d,0x%02X,%d,%s,%s,%s,%s,%s,%d,%s,%s,%s,%d\n",
-                dt, wireFn, s.gear,
-                fmt(s.whlFl, "%.3f"), fmt(s.whlFr, "%.3f"),
-                fmt(s.whlRl, "%.3f"), fmt(s.whlRr, "%.3f"),
-                fmt(s.sasDeg, "%.1f"), s.sasSpd,
-                fmt(s.evSpeedKph, "%.1f"), fmt(s.brakeBar, "%.1f"),
-                s.pas11Hex, rearGear);
         synchronized (this) {
             if (telemetryCsv == null || stopped) return;
+            csvSb.setLength(0);
+            formatTelemetryCsvRow(csvSb, dt, wireFn, s, rearGear);
+            int len = csvSb.length();
+            if (len > csvByteBuf.length) {
+                csvByteBuf = new byte[len];
+            }
+            for (int i = 0; i < len; i++) {
+                char ch = csvSb.charAt(i);
+                csvByteBuf[i] = (ch < 0x80) ? (byte) ch : (byte) '?';
+            }
             try {
-                byte[] lb = line.getBytes("US-ASCII");
-                telemetryCsv.write(lb);
-                writtenBytes += lb.length;
+                telemetryCsv.write(csvByteBuf, 0, len);
+                writtenBytes += len;
             } catch (IOException e) {
                 addEvent("telemetry_csv_err: " + e.getMessage());
             }
         }
     }
 
-    private static String fmt(double v, String pattern) {
-        if (Double.isNaN(v)) return "";
-        return String.format(Locale.US, pattern, v);
+    static void formatTelemetryCsvRow(StringBuilder sb, long dtMs, int wireFn, CanSignals.Snapshot s, int rearGear) {
+        sb.append(dtMs).append(",0x");
+        appendHex2(sb, wireFn);
+        sb.append(',').append(s.gear).append(',');
+        appendFixed(sb, s.whlFl, 3);
+        sb.append(',');
+        appendFixed(sb, s.whlFr, 3);
+        sb.append(',');
+        appendFixed(sb, s.whlRl, 3);
+        sb.append(',');
+        appendFixed(sb, s.whlRr, 3);
+        sb.append(',');
+        appendFixed(sb, s.sasDeg, 1);
+        sb.append(',').append(s.sasSpd).append(',');
+        appendFixed(sb, s.evSpeedKph, 1);
+        sb.append(',');
+        appendFixed(sb, s.brakeBar, 1);
+        sb.append(',').append(s.pas11Hex != null ? s.pas11Hex : "").append(',').append(rearGear).append('\n');
+    }
+
+    static void appendHex2(StringBuilder sb, int v) {
+        if (v >= 0 && v <= 0xFF) {
+            sb.append(HEX_UPPER[(v >>> 4) & 0xF]).append(HEX_UPPER[v & 0xF]);
+        } else {
+            sb.append(Integer.toHexString(v).toUpperCase(Locale.US));
+        }
+    }
+
+    static void appendFixed(StringBuilder sb, double v, int decimals) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return;
+        }
+        long scale = 1L;
+        for (int i = 0; i < decimals; i++) {
+            scale *= 10L;
+        }
+        long scaled = Math.round(Math.abs(v) * scale);
+        if (v < 0.0 && scaled > 0L) {
+            sb.append('-');
+        }
+        long intPart = scaled / scale;
+        long fracPart = scaled % scale;
+        sb.append(intPart);
+        if (decimals > 0) {
+            sb.append('.');
+            for (long div = scale / 10L; div > 1L && fracPart < div; div /= 10L) {
+                sb.append('0');
+            }
+            sb.append(fracPart);
+        }
     }
 
     public void stop(String reason) {
@@ -809,7 +931,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.17 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.18 Report ===\n");
         sb.append("vehicle_profile=").append(cfg.vehicleProfile.id)
                 .append(" (").append(cfg.vehicleProfile.displayName).append(")")
                 .append(" cal_override=").append(cfg.vehicleProfile.isOverride ? "active" : "none")

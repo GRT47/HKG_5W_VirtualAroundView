@@ -132,6 +132,14 @@ public final class VavVideoRecorder {
         File dest = new File(recDir, base + ".mp4");
         VavVideoRecorder rec = new VavVideoRecorder(session, recDir, part, dest);
         if (!rec.prepare()) {
+            if (session.isActive()) {
+                session.setRecordingState(RecordingPolicy.REC_STATE_FAILED);
+                ReadyBanner.show(
+                        session.appContext(),
+                        "녹화 시작 실패",
+                        ReadyBanner.ACCENT_ERROR,
+                        3000L);
+            }
             return null;
         }
         return rec;
@@ -431,6 +439,10 @@ public final class VavVideoRecorder {
                 && (nowUptimeMs - startUptimeMs) >= RecordingPolicy.MAX_DURATION_MS;
     }
 
+    public boolean isOverdue(long nowNs) {
+        return lastSubmitNs < 0L || (nowNs - lastSubmitNs) >= (RecordingPolicy.MIN_FRAME_INTERVAL_NS * 2L);
+    }
+
     /**
      * Checks pacing interval AND ensures the background encoder slot is empty so the GL thread
      * skips FBO render + glReadPixels whenever the software encoder is still busy.
@@ -495,6 +507,16 @@ public final class VavVideoRecorder {
         }
         stopping = true;
         running = false;
+        if (!abort && (submittedFrames > 0 || muxerStarted)) {
+            session.setRecordingState(RecordingPolicy.REC_STATE_SAVING);
+            ReadyBanner.show(
+                    session.appContext(),
+                    RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVING, 0L, 0L, false),
+                    ReadyBanner.ACCENT_SAVING,
+                    8000L);
+        } else if (abort) {
+            session.setRecordingState(RecordingPolicy.REC_STATE_IDLE);
+        }
         eosDeadlineMs = SystemClock.uptimeMillis() + EOS_WAIT_TIMEOUT_MS;
         synchronized (slotLock) {
             slotLock.notifyAll();
@@ -677,8 +699,9 @@ public final class VavVideoRecorder {
                 logCodecLogcatSnippetThrottled();
             }
 
-            session.setRecordingActive(false);
-
+            long elapsedMs = (startUptimeMs > 0L)
+                    ? Math.max(0L, SystemClock.uptimeMillis() - startUptimeMs)
+                    : 0L;
             long partBytes = partFile.exists() ? partFile.length() : 0L;
             if (!aborted && muxerStoppedOk && RecordingPolicy.shouldKeepClip(encodedFrames, partBytes)) {
                 boolean renamed = partFile.renameTo(finalFile);
@@ -691,6 +714,13 @@ public final class VavVideoRecorder {
                         RecordingPolicy.LOCAL_MAX_FILES,
                         RecordingPolicy.STALE_PART_AGE_MS,
                         System.currentTimeMillis());
+                session.setRecordingState(RecordingPolicy.REC_STATE_SAVED);
+                int accent = muxerOk ? ReadyBanner.ACCENT_SAVED : ReadyBanner.ACCENT_PARTIAL;
+                ReadyBanner.show(
+                        session.appContext(),
+                        RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, finalBytes, elapsedMs, !muxerOk),
+                        accent,
+                        3500L);
                 String partialSuffix = muxerOk
                         ? ""
                         : String.format(Locale.US, " partial=true err=%s", errDetail);
@@ -703,6 +733,18 @@ public final class VavVideoRecorder {
             } else {
                 if (partFile.exists()) {
                     partFile.delete();
+                }
+                if (!aborted) {
+                    boolean shortDiscard = muxerOk && (errDetail.length() == 0 || "no_frames".equals(errDetail));
+                    int st = shortDiscard ? RecordingPolicy.REC_STATE_DISCARDED : RecordingPolicy.REC_STATE_FAILED;
+                    session.setRecordingState(st);
+                    ReadyBanner.show(
+                            session.appContext(),
+                            RecordingPolicy.formatBannerText(st, 0L, elapsedMs, false),
+                            shortDiscard ? ReadyBanner.ACCENT_DISCARDED : ReadyBanner.ACCENT_ERROR,
+                            shortDiscard ? 2500L : 3500L);
+                } else {
+                    session.setRecordingState(RecordingPolicy.REC_STATE_IDLE);
                 }
                 String msg = String.format(Locale.US,
                         "vav_rec discarded file=%s frames=%d sub=%d skip=%d bytes=%d ok=%s abort=%s codec=%s %dx%d fmt=%d err=%s",

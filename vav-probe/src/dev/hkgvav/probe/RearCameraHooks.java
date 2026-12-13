@@ -139,7 +139,7 @@ public final class RearCameraHooks {
         activeProfile = detectedProfile;
         BG_CAL_SIGNALS.setProfile(detectedProfile);
         AUTO_CAL.setVehicleProfile(detectedProfile);
-        logBoot("RearCameraHooks.install v0.5.17 in " + app.packageName + " (" + app.processName
+        logBoot("RearCameraHooks.install v0.5.18 in " + app.packageName + " (" + app.processName
                 + ") profile=" + detectedProfile.id
                 + " up=" + SystemClock.uptimeMillis()
                 + " boot=" + SystemInspector.getProp("sys.boot_completed")

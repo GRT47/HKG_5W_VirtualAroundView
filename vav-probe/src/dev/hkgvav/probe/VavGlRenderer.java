@@ -47,7 +47,11 @@ public final class VavGlRenderer {
     private static final int HUD_BMP_H = 36;
     private static final int TITLE_BMP_W = 248;
     private static final int TITLE_BMP_H = 34;
+    private static final int REC_BMP_W = 260;
+    private static final int REC_BMP_H = 38;
     private static final long MIN_FUSE_INTERVAL_MS = 60L;
+    private static final long HUD_UPDATE_INTERVAL_MS = 500L;
+    private static final long REC_DONE_SHOW_MS = 3500L;
     private static final int POST_REVERSAL_SKIP_FRAMES = 2;
 
     private static final Object ASSET_LOCK = new Object();
@@ -156,7 +160,7 @@ public final class VavGlRenderer {
             + "        && isYL(texture2D(sCam, vCamUv + w2).rgb);\n"
             + "    if (!ySolid) discard;\n"
             + "  }\n"
-            + "  if (max(c0.r, max(c0.g, c0.b)) < 0.26) {\n"
+            + "  if (max(c0.r, max(c0.g, c0.b)) < 0.20) {\n"
             + "    vec2 oX = uSteps.xy * 2.2;\n"
             + "    vec2 oY = uSteps.zw * 2.15;\n"
             + "    vec3 n1 = texture2D(sCam, vCamUv - oX).rgb;\n"
@@ -261,16 +265,6 @@ public final class VavGlRenderer {
             + "      if (!ySolid) isPgs = true;\n"
             + "    }\n"
             + "  }\n"
-            + "  if (!isPgs && max(liveC.r, max(liveC.g, liveC.b)) < 0.26) {\n"
-            + "    vec2 oX = uSteps.xy * 2.6;\n"
-            + "    vec2 oY = uSteps.zw * 2.6;\n"
-            + "    vec3 n1 = texture2D(sCam, vCamUv - oX).rgb;\n"
-            + "    vec3 n2 = texture2D(sCam, vCamUv + oX).rgb;\n"
-            + "    vec3 n3 = texture2D(sCam, vCamUv - oY).rgb;\n"
-            + "    vec3 n4 = texture2D(sCam, vCamUv + oY).rgb;\n"
-            + "    if (isRB(n1) || isRB(n2) || isRB(n3) || isRB(n4)\n"
-            + "        || isYL(n1) || isYL(n2) || isYL(n3) || isYL(n4)) isPgs = true;\n"
-            + "  }\n"
             + "  if (isPgs) {\n"
             + "    if (uInpaint < 0.5) discard;\n"
             + "    vec3 acc = vec3(0.0);\n"
@@ -371,6 +365,7 @@ public final class VavGlRenderer {
     private final RectF hudBgRect = new RectF();
     private final float[] hudQuadVerts = new float[16];
     private final float[] titleQuadVerts = new float[16];
+    private final float[] recBadgeQuadVerts = new float[16];
     private final float[] recHudQuadVerts = new float[16];
     private final float[] recTitleQuadVerts = new float[16];
     private final float[] cornerXv = new float[4];
@@ -391,6 +386,7 @@ public final class VavGlRenderer {
     private FloatBuffer arcBuf;
     private FloatBuffer hudQuadBuf;
     private FloatBuffer titleQuadBuf;
+    private FloatBuffer recBadgeQuadBuf;
     private FloatBuffer recHudQuadBuf;
     private FloatBuffer recTitleQuadBuf;
     private ByteBuffer sanityBuf;
@@ -425,7 +421,10 @@ public final class VavGlRenderer {
     private int texCarId;
     private int texShadowId;
     private int texTitleId;
-    private int texHudId;
+    private final int[] texHudIds = new int[2];
+    private int activeHudSlot;
+    private final int[] texRecIds = new int[2];
+    private int activeRecSlot;
 
     private Bitmap hudBmp;
     private Canvas hudCanvas;
@@ -434,6 +433,17 @@ public final class VavGlRenderer {
     private String lastHudText = "";
     private boolean lastHudWarn;
     private long lastHudUploadMs;
+
+    private Bitmap recBmp;
+    private Canvas recCanvas;
+    private Paint recBgPaint;
+    private Paint recStrokePaint;
+    private Paint recDotPaint;
+    private Paint recTextPaint;
+    private final RectF recBgRect = new RectF();
+    private int lastRecState = -1;
+    private long lastRecSec = -1L;
+    private boolean recBadgeVisible;
 
     private int viewW = 1780;
     private int viewH = 720;
@@ -563,6 +573,9 @@ public final class VavGlRenderer {
         this.lastHudText = "";
         this.lastHudWarn = false;
         this.lastHudUploadMs = 0L;
+        this.lastRecState = -1;
+        this.lastRecSec = -1L;
+        this.recBadgeVisible = false;
         this.pacer.reset();
         Matrix.setIdentityM(this.texMat, 0);
     }
@@ -589,7 +602,15 @@ public final class VavGlRenderer {
         this.texCarId = 0;
         this.texShadowId = 0;
         this.texTitleId = 0;
-        this.texHudId = 0;
+        this.texHudIds[0] = 0;
+        this.texHudIds[1] = 0;
+        this.activeHudSlot = 0;
+        this.texRecIds[0] = 0;
+        this.texRecIds[1] = 0;
+        this.activeRecSlot = 0;
+        this.lastRecState = -1;
+        this.lastRecSec = -1L;
+        this.recBadgeVisible = false;
         this.resetPending = true;
         this.hasLatchedFrame = false;
         this.uploadedPitchKey = Integer.MIN_VALUE;
@@ -696,6 +717,7 @@ public final class VavGlRenderer {
         arcBuf = makeFloatBuffer(arcVerts);
         hudQuadBuf = makeFloatBuffer(hudQuadVerts);
         titleQuadBuf = makeFloatBuffer(titleQuadVerts);
+        recBadgeQuadBuf = makeFloatBuffer(recBadgeQuadVerts);
         recHudQuadBuf = makeFloatBuffer(recHudQuadVerts);
         recTitleQuadBuf = makeFloatBuffer(recTitleQuadVerts);
         sanityBuf = ByteBuffer.allocateDirect(4 * 4 * 4).order(ByteOrder.nativeOrder());
@@ -793,8 +815,9 @@ public final class VavGlRenderer {
             return false;
         }
         hasEverReceivedFrame = true;
-        long paceTs = (stTsNs > 0L) ? stTsNs : System.nanoTime();
-        if (pacer.shouldRenderTimestamp(paceTs)) {
+        long wallNowNs = System.nanoTime();
+        long paceTs = (stTsNs > 0L) ? stTsNs : wallNowNs;
+        if (pacer.shouldRenderTimestamp(paceTs, wallNowNs)) {
             latchedStTsNs = stTsNs;
             hasLatchedFrame = true;
             return true;
@@ -821,9 +844,9 @@ public final class VavGlRenderer {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
     }
 
-    public void drawLatchedFrameOnGlThread() {
+    public boolean drawLatchedFrameOnGlThread() {
         SurfaceTexture st = this.surfaceTexture;
-        if (st == null) return;
+        if (st == null) return false;
 
         long drawStartNs = System.nanoTime();
         ProbeSession sess = this.session;
@@ -945,7 +968,7 @@ public final class VavGlRenderer {
 
         if (!hasEverReceivedFrame) {
             drawBackdropOnlyOnGlThread();
-            return;
+            return false;
         }
 
         renderSplitDisplay(poseBuf, didFuse, viewW, viewH, false, 0);
@@ -962,16 +985,27 @@ public final class VavGlRenderer {
             sanityChecked = true;
             checkFrameSanity();
         }
+        return didFuse;
     }
 
-    public boolean drawEncoderFrameToFboAndReadback(int outW, int outH, ByteBuffer dstRgba) {
-        if (!hasEverReceivedFrame || surfaceTexture == null || dstRgba == null || outW <= 0 || outH <= 0) {
+    public boolean drawEncoderFrameToFbo(int outW, int outH) {
+        if (!hasEverReceivedFrame || surfaceTexture == null || outW <= 0 || outH <= 0) {
             return false;
         }
         if (!ensureRecFbo(outW, outH)) {
             return false;
         }
         renderSplitDisplay(poseBuf, true, outW, outH, true, recFboId);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glFlush();
+        return true;
+    }
+
+    public boolean readbackEncoderFbo(int outW, int outH, ByteBuffer dstRgba) {
+        if (recFboId == 0 || recFboW != outW || recFboH != outH || dstRgba == null) {
+            return false;
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, recFboId);
         dstRgba.position(0);
         GLES20.glReadPixels(0, 0, outW, outH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, dstRgba);
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
@@ -1234,10 +1268,23 @@ public final class VavGlRenderer {
             if (!forEncoder && !didFuse) {
                 maybeUpdateHudTexture();
             }
-            GLES20.glEnable(GLES20.GL_BLEND);
-            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
-            drawSpriteQuad(texHudId, forEncoder ? recHudQuadBuf : hudQuadBuf);
-            GLES20.glDisable(GLES20.GL_BLEND);
+            int hudTex = texHudIds[activeHudSlot];
+            if (hudTex != 0) {
+                GLES20.glEnable(GLES20.GL_BLEND);
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+                drawSpriteQuad(hudTex, forEncoder ? recHudQuadBuf : hudQuadBuf);
+                GLES20.glDisable(GLES20.GL_BLEND);
+            }
+        }
+        if (!forEncoder) {
+            maybeUpdateRecBadgeTexture(!didFuse);
+            int recTex = texRecIds[activeRecSlot];
+            if (recBadgeVisible && recTex != 0) {
+                GLES20.glEnable(GLES20.GL_BLEND);
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+                drawSpriteQuad(recTex, recBadgeQuadBuf);
+                GLES20.glDisable(GLES20.GL_BLEND);
+            }
         }
 
         // 2) Right pane: ego-centric Virtual Around View background + floor
@@ -1458,6 +1505,11 @@ public final class VavGlRenderer {
         fillTopLeftQuad(titleQuadVerts, vavW, outH, 14f, 14f, TITLE_BMP_W, TITLE_BMP_H);
         titleQuadBuf.position(0);
         titleQuadBuf.put(titleQuadVerts).position(0);
+
+        fillTopLeftQuad(recBadgeQuadVerts, liveW, outH,
+                Math.max(14f, liveW - 14f - REC_BMP_W), 14f, REC_BMP_W, REC_BMP_H);
+        recBadgeQuadBuf.position(0);
+        recBadgeQuadBuf.put(recBadgeQuadVerts).position(0);
     }
 
     private static void fillTopLeftQuad(float[] dst, int vpW, int vpH, float x, float y, float w, float h) {
@@ -1474,11 +1526,11 @@ public final class VavGlRenderer {
 
     private void maybeUpdateHudTexture() {
         long now = SystemClock.uptimeMillis();
-        if (now - lastHudUploadMs < 250L && lastHudUploadMs > 0L) {
+        if (now - lastHudUploadMs < HUD_UPDATE_INTERVAL_MS && lastHudUploadMs > 0L) {
             return;
         }
         boolean warn = (session != null && session.odometry().isCanIncompatible());
-        String text = session != null ? session.hudLine() : "VAV 0.5.17";
+        String text = session != null ? session.hudLine() : "VAV 0.5.18";
         if (text.equals(lastHudText) && warn == lastHudWarn && lastHudUploadMs > 0L) {
             return;
         }
@@ -1493,8 +1545,88 @@ public final class VavGlRenderer {
         hudTextPaint.setColor(warn ? 0xFFFBBF24 : 0xFF4ADE80);
         hudCanvas.drawText(text, 12f, HUD_BMP_H - 11f, hudTextPaint);
 
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texHudId);
-        GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, hudBmp);
+        int nextSlot = activeHudSlot ^ 1;
+        int targetTex = texHudIds[nextSlot];
+        if (targetTex != 0) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, targetTex);
+            GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, hudBmp);
+            activeHudSlot = nextSlot;
+        }
+    }
+
+    private void maybeUpdateRecBadgeTexture(boolean allowUpload) {
+        int st = (session != null) ? session.recordingState() : RecordingPolicy.REC_STATE_IDLE;
+        if (st == RecordingPolicy.REC_STATE_IDLE) {
+            recBadgeVisible = false;
+            lastRecState = st;
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if ((st == RecordingPolicy.REC_STATE_SAVED
+                || st == RecordingPolicy.REC_STATE_DISCARDED
+                || st == RecordingPolicy.REC_STATE_FAILED)
+                && (now - session.recordingStateChangedMs() >= REC_DONE_SHOW_MS)) {
+            recBadgeVisible = false;
+            return;
+        }
+        long elapsedMs = (st == RecordingPolicy.REC_STATE_RECORDING && session.recordingStartUptimeMs() > 0L)
+                ? Math.max(0L, now - session.recordingStartUptimeMs())
+                : 0L;
+        long sec = elapsedMs / 1000L;
+        recBadgeVisible = true;
+        if (!allowUpload) {
+            return;
+        }
+        if (st == lastRecState && (st != RecordingPolicy.REC_STATE_RECORDING || sec == lastRecSec)) {
+            return;
+        }
+        lastRecState = st;
+        lastRecSec = sec;
+
+        String label = RecordingPolicy.formatBadgeText(st, elapsedMs);
+        if (label.length() == 0) {
+            recBadgeVisible = false;
+            return;
+        }
+
+        int borderCol;
+        int dotCol;
+        if (st == RecordingPolicy.REC_STATE_RECORDING) {
+            borderCol = 0xFFEF4444;
+            dotCol = ((sec & 1L) == 0L) ? 0xFFFF3B30 : 0xFF991B1B;
+        } else if (st == RecordingPolicy.REC_STATE_SAVING) {
+            borderCol = 0xFFF59E0B;
+            dotCol = 0xFFF59E0B;
+        } else if (st == RecordingPolicy.REC_STATE_SAVED) {
+            borderCol = 0xFF22C55E;
+            dotCol = 0xFF22C55E;
+        } else if (st == RecordingPolicy.REC_STATE_DISCARDED) {
+            borderCol = 0xFF94A3B8;
+            dotCol = 0xFF94A3B8;
+        } else {
+            borderCol = 0xFFEF4444;
+            dotCol = 0xFFEF4444;
+        }
+
+        recBmp.eraseColor(Color.TRANSPARENT);
+        float textW = recTextPaint.measureText(label);
+        float pillW = Math.min(REC_BMP_W - 4f, textW + 42f);
+        float left = REC_BMP_W - 2f - pillW;
+        recBgRect.set(left, 2f, REC_BMP_W - 2f, REC_BMP_H - 2f);
+        recCanvas.drawRoundRect(recBgRect, 17f, 17f, recBgPaint);
+        recStrokePaint.setColor(borderCol);
+        recCanvas.drawRoundRect(recBgRect, 17f, 17f, recStrokePaint);
+        recDotPaint.setColor(dotCol);
+        recCanvas.drawCircle(left + 16f, REC_BMP_H * 0.5f, 5.5f, recDotPaint);
+        recCanvas.drawText(label, left + 28f, REC_BMP_H - 12.5f, recTextPaint);
+
+        int nextSlot = activeRecSlot ^ 1;
+        int targetTex = texRecIds[nextSlot];
+        if (targetTex != 0) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, targetTex);
+            GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, recBmp);
+            activeRecSlot = nextSlot;
+        }
     }
 
     private void checkFrameSanity() {
@@ -1697,14 +1829,40 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.17";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.18";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);
         hudCanvas.drawRoundRect(new RectF(0f, 0f, tw, HUD_BMP_H), 6f, 6f, hudBgPaint);
         hudCanvas.drawText(initial, 12f, HUD_BMP_H - 11f, hudTextPaint);
-        texHudId = uploadBitmapTexture(hudBmp);
+        texHudIds[0] = uploadBitmapTexture(hudBmp);
+        texHudIds[1] = uploadBitmapTexture(hudBmp);
+        activeHudSlot = 0;
         lastHudUploadMs = (sess != null) ? SystemClock.uptimeMillis() : 0L;
+
+        if (recBmp != null && !recBmp.isRecycled()) {
+            recBmp.recycle();
+        }
+        recBmp = Bitmap.createBitmap(REC_BMP_W, REC_BMP_H, Bitmap.Config.ARGB_8888);
+        recCanvas = new Canvas(recBmp);
+        recBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        recBgPaint.setColor(0xCC0E121A);
+        recStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        recStrokePaint.setStyle(Paint.Style.STROKE);
+        recStrokePaint.setStrokeWidth(2.0f);
+        recDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        recDotPaint.setStyle(Paint.Style.FILL);
+        recTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        recTextPaint.setColor(0xFFF8FAFC);
+        recTextPaint.setTextSize(18f);
+        recTextPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        recBmp.eraseColor(Color.TRANSPARENT);
+        texRecIds[0] = uploadBitmapTexture(recBmp);
+        texRecIds[1] = uploadBitmapTexture(recBmp);
+        activeRecSlot = 0;
+        lastRecState = -1;
+        lastRecSec = -1L;
+        recBadgeVisible = false;
     }
 
     private static Bitmap buildTitleBadgeBitmap() {

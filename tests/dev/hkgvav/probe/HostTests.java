@@ -8,6 +8,7 @@ import java.io.FileInputStream;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import dev.hkgvav.dashboard.DashboardModel;
@@ -1125,6 +1126,50 @@ public final class HostTests {
         check("00000000".equals(sInto.pas11Hex), "all-zero PAS11 returns canonical 00000000");
         check(sInto.pas11Hex == sCopy.pas11Hex, "all-zero PAS11 reuses canonical interned string");
         checkClose(sInto.whlRl, sCopy.whlRl, 1e-6, "snapshotInto matches snapshot whlRl");
+
+        // 6) Wall-clock anti-double-drop recovery after GL stall
+        FramePacer pw = new FramePacer();
+        long wall0 = 500000000000L;
+        check(pw.shouldRenderTimestamp(t0, wall0), "wall-clock initial frame renders");
+        check(!pw.shouldRenderTimestamp(t0 + step59, wall0 + step59), "normal 16.7ms odd field skipped");
+        check(pw.shouldRenderTimestamp(t0 + 2 * step59, wall0 + 2 * step59), "normal 33.4ms even field renders");
+        // Simulate a 40ms GL stall followed by a delayed odd field (+step59 after last rendered ts)
+        check(pw.shouldRenderTimestamp(t0 + 3 * step59, wall0 + 2 * step59 + 40000000L),
+                "wall stall >=38ms recovers on odd field instead of double-dropping");
+        check(pw.parityResyncs() == 1L, "wall stall recovery increments parityResyncs: " + pw.parityResyncs());
+        check(!pw.shouldRenderTimestamp(t0 + 4 * step59, wall0 + 2 * step59 + 40000000L + step59),
+                "re-anchored pacer resumes skipping next odd field");
+
+        // 7) Zero-alloc ProbeSession.formatTelemetryCsvRow exact parity with String.format
+        CanSignals.Snapshot cs = new CanSignals.Snapshot();
+        cs.gear = 7;
+        cs.whlFl = 1.0312;
+        cs.whlFr = 0.005;
+        cs.whlRl = 2.500;
+        cs.whlRr = 12.3456;
+        cs.sasDeg = -415.04;
+        cs.sasSpd = 12;
+        cs.evSpeedKph = 1.25;
+        cs.brakeBar = 18.4;
+        cs.pas11Hex = "00000000";
+        StringBuilder csvSb = new StringBuilder(160);
+        ProbeSession.formatTelemetryCsvRow(csvSb, 1234L, 0x09, cs, 1);
+        String expectedCsv = String.format(Locale.US,
+                "1234,0x09,7,1.031,0.005,2.500,12.346,-415.0,12,1.3,18.4,00000000,1\n");
+        check(expectedCsv.equals(csvSb.toString()),
+                "zero-alloc CSV row exact parity: got=" + csvSb + " exp=" + expectedCsv);
+
+        cs.whlFl = Double.NaN;
+        cs.whlFr = Double.NaN;
+        cs.sasDeg = -0.02;
+        cs.evSpeedKph = 0.0;
+        cs.brakeBar = Double.NaN;
+        csvSb.setLength(0);
+        ProbeSession.formatTelemetryCsvRow(csvSb, 5678L, 0x2F, cs, -1);
+        String expectedNanCsv = "5678,0x2F,7,,,2.500,12.346,0.0,12,0.0,,00000000,-1\n";
+        check(expectedNanCsv.equals(csvSb.toString()),
+                "zero-alloc CSV NaN/sign handling: got=" + csvSb);
+
         System.out.println("HostTests: FramePacer + CanSignals zero-alloc OK");
     }
 
@@ -1341,6 +1386,30 @@ public final class HostTests {
             }
             tmpDir.delete();
         }
+
+        // 6) Recording status badge & banner formatting helpers
+        check("00:00".equals(RecordingPolicy.formatDurationMmSs(-500L)), "negative elapsed clamps to 00:00");
+        check("01:23".equals(RecordingPolicy.formatDurationMmSs(83_500L)), "83.5s formats as 01:23");
+        check("10:00".equals(RecordingPolicy.formatDurationMmSs(600_000L)), "600s formats as 10:00");
+        check("568KB".equals(RecordingPolicy.formatSizeMb(568L * 1024L)), "sub-1MB formats in KB");
+        check("1.8MB".equals(RecordingPolicy.formatSizeMb(1_887_437L)), ">=1MB formats in MB");
+
+        check("녹화중 01:23".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_RECORDING, 83_000L)), "badge recording");
+        check("녹화 종료 · 저장중...".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_SAVING, 0L)), "badge saving");
+        check("저장 완료".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_SAVED, 0L)), "badge saved");
+        check("녹화 종료 (미저장)".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_DISCARDED, 0L)), "badge discarded");
+        check("녹화 저장 실패".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_FAILED, 0L)), "badge failed");
+        check("".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_IDLE, 0L)), "badge idle");
+
+        check("녹화 시작".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_RECORDING, 0L, 0L, false)), "banner recording");
+        check("녹화 종료 · 저장중...".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVING, 0L, 0L, false)), "banner saving");
+        check("녹화 저장 완료 (1.8MB · 29초)".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, 1_887_437L, 29_400L, false)), "banner saved full");
+        check("녹화 부분 저장 완료 (568KB)".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, 568L * 1024L, 0L, true)), "banner saved partial bytes-only");
+        check("녹화 저장 완료".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, 0L, 0L, false)), "banner saved no-meta");
+        check("녹화 종료 (짧은 구간 미저장)".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_DISCARDED, 0L, 0L, false)), "banner discarded");
+        check("녹화 종료 · 저장 실패".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_FAILED, 0L, 0L, false)), "banner failed");
+        check("".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_IDLE, 0L, 0L, false)), "banner idle");
+
         System.out.println("HostTests: RecordingPolicy + retention OK");
     }
 

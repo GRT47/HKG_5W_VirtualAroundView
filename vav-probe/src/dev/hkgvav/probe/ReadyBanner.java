@@ -23,6 +23,13 @@ import hmgapi.hook.Notices;
 public final class ReadyBanner {
     public static final long DEFAULT_DURATION_MS = 3000L;
 
+    public static final int ACCENT_READY = 0xFF23E4C5;
+    public static final int ACCENT_SAVING = 0xFFF59E0B;
+    public static final int ACCENT_SAVED = 0xFF22C55E;
+    public static final int ACCENT_PARTIAL = 0xFF84CC16;
+    public static final int ACCENT_DISCARDED = 0xFF94A3B8;
+    public static final int ACCENT_ERROR = 0xFFEF4444;
+
     private static final int TYPE_REAR_CAMERA_OVERLAY = 2035;
     private static final int TYPE_SPLIT_FLOATING_OVERLAY = 2045;
     private static final int TYPE_FLOATING_OVERLAY = 2046;
@@ -38,6 +45,10 @@ public final class ReadyBanner {
     }
 
     public static void show(final Context ctx, final String message, final long durationMs) {
+        show(ctx, message, ACCENT_READY, durationMs);
+    }
+
+    public static void show(final Context ctx, final String message, final int accentColor, final long durationMs) {
         if (ctx == null || message == null || message.length() == 0) {
             return;
         }
@@ -45,7 +56,7 @@ public final class ReadyBanner {
         Runnable task = new Runnable() {
             @Override
             public void run() {
-                showOnMain(ctx, message, showMs);
+                showOnMain(ctx, message, accentColor, showMs);
             }
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -70,7 +81,7 @@ public final class ReadyBanner {
     }
 
     @SuppressWarnings("deprecation")
-    private static void showOnMain(Context ctx, String message, long durationMs) {
+    private static void showOnMain(Context ctx, String message, int accentColor, long durationMs) {
         dismissOnMain();
         try {
             WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
@@ -87,13 +98,13 @@ public final class ReadyBanner {
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(Color.parseColor("#E8101926"));
             bg.setCornerRadius(dp(ctx, 22));
-            bg.setStroke(dp(ctx, 2), Color.parseColor("#23E4C5"));
+            bg.setStroke(dp(ctx, 2), accentColor);
             box.setBackgroundDrawable(bg);
 
             View dot = new View(ctx);
             GradientDrawable dotBg = new GradientDrawable();
             dotBg.setShape(GradientDrawable.OVAL);
-            dotBg.setColor(Color.parseColor("#23E4C5"));
+            dotBg.setColor(accentColor);
             dot.setBackgroundDrawable(dotBg);
             LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(ctx, 10), dp(ctx, 10));
             dotLp.rightMargin = dp(ctx, 12);
