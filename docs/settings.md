@@ -44,6 +44,7 @@
 | `record_video` | `false` | 후진 시 좌측 카메라 + 우측 어라운드뷰 합성 `.mp4` USB 녹화 (기본 off, `v0.5.10` 실차 검증 완료) |
 | `debug_logging` | `false` | 세션 디렉터리/CSV/리포트/`.done` 기록 및 USB 동기화 활성화 (P1 계측 수집 시 `true`) |
 | `force_fallback_test` | `false` | 1.0초 스트리밍 후 강제 순정 Direct Display 폴백 전환 검증용 테스트 토글 |
+| `hide_pgs_test` | `false` | 후진 진입 시 `IPgsService.requestGuideLineState(1)` 원천 가이드라인 OFF 시험 및 `IPgsService` 전체 API 덤프 (종료 시 복구, 테스트용) |
 
 > **참고 (`record_video`)**: `v0.5.9`에 반영된 KitKat `OMX.google.h264.encoder` (`AVC_LEVEL2` `396` MB) 수정(`512x192` 이하 프로파일 사다리·비동기 오류 프로브·지연 `MediaMuxer` 시작)이 `v0.5.10` 실차에서 **6/6회 `.mp4` 저장 성공**(`512x192@10fps`, 녹화 ON 기준 `27.3 fps`, `drops 0`)으로 검증되었습니다. 기본값은 `false`입니다.
 

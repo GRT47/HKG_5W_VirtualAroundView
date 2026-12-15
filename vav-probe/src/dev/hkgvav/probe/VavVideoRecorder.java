@@ -9,14 +9,17 @@ import android.os.Process;
 import android.os.SystemClock;
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Hardware/software H.264 + MP4 recorder fed via offscreen GL FBO + glReadPixels ->
@@ -34,8 +37,12 @@ public final class VavVideoRecorder {
     private static final long VENC_WAIT_TIMEOUT_MS = 1500L;
     private static final long EOS_WAIT_TIMEOUT_MS = 1800L;
     private static final long LOGCAT_DIAG_COOLDOWN_MS = 10_000L;
+    private static final long USB_SYNC_POLL_MS = 400L;
+    private static final long USB_SYNC_TIMEOUT_MS = 15_000L;
+    private static final long LEGACY_GONE_FLUSH_GRACE_MS = 2_500L;
 
     private static final Object VENC_LOCK = new Object();
+    private static final AtomicInteger USB_WATCH_GEN = new AtomicInteger(0);
     private static boolean vencBusy;
     private static boolean loggedCodecsOnce;
     private static long lastCodecDiagMs;
@@ -103,11 +110,16 @@ public final class VavVideoRecorder {
         this.finalFile = finalFile;
     }
 
+    public static void cancelPendingUsbWatch() {
+        USB_WATCH_GEN.incrementAndGet();
+    }
+
     /**
      * Allocates MediaCodec (byte-buffer YUV420) + MediaMuxer on a background worker thread;
      * never blocks reverse entry. Returns null if encoder initialization fails.
      */
     public static VavVideoRecorder createAndPrepare(ProbeSession session) {
+        cancelPendingUsbWatch();
         if (session == null || !session.isActive()) {
             return null;
         }
@@ -715,12 +727,22 @@ public final class VavVideoRecorder {
                         RecordingPolicy.STALE_PART_AGE_MS,
                         System.currentTimeMillis());
                 session.setRecordingState(RecordingPolicy.REC_STATE_SAVED);
-                int accent = muxerOk ? ReadyBanner.ACCENT_SAVED : ReadyBanner.ACCENT_PARTIAL;
-                ReadyBanner.show(
-                        session.appContext(),
-                        RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, finalBytes, elapsedMs, !muxerOk),
-                        accent,
-                        3500L);
+                File rootDir = new File(ProbeSession.ROOT_DIR);
+                String usbState = readSmallText(new File(rootDir, RecordingPolicy.USB_STATE_FILE));
+                if (RecordingPolicy.isUsbMarkedAbsent(usbState)) {
+                    ReadyBanner.show(
+                            session.appContext(),
+                            RecordingPolicy.formatInternalOnlyBannerText(finalBytes, elapsedMs, !muxerOk),
+                            ReadyBanner.ACCENT_READY,
+                            3500L);
+                } else {
+                    ReadyBanner.show(
+                            session.appContext(),
+                            RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, finalBytes, elapsedMs, !muxerOk),
+                            ReadyBanner.ACCENT_SAVING,
+                            USB_SYNC_TIMEOUT_MS + 1500L);
+                    startUsbSyncWatcher(session, rootDir, out, finalBytes, elapsedMs, !muxerOk);
+                }
                 String partialSuffix = muxerOk
                         ? ""
                         : String.format(Locale.US, " partial=true err=%s", errDetail);
@@ -889,6 +911,133 @@ public final class VavVideoRecorder {
             }
             if (p != null) {
                 try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void startUsbSyncWatcher(
+            final ProbeSession sess,
+            final File rootDir,
+            final File clipFile,
+            final long finalBytes,
+            final long elapsedMs,
+            final boolean partial) {
+        final int myGen = USB_WATCH_GEN.incrementAndGet();
+        final String clipName = clipFile.getName();
+        final File syncDoneFile = new File(rootDir, RecordingPolicy.USB_SYNC_DONE_FILE);
+        final File usbStateFile = new File(rootDir, RecordingPolicy.USB_STATE_FILE);
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                } catch (Throwable ignored) {
+                }
+                long startMs = SystemClock.uptimeMillis();
+                long deadlineMs = startMs + USB_SYNC_TIMEOUT_MS;
+                long goneSinceMs = -1L;
+                int okAccent = partial ? ReadyBanner.ACCENT_PARTIAL : ReadyBanner.ACCENT_SAVED;
+                while (SystemClock.uptimeMillis() < deadlineMs) {
+                    if (USB_WATCH_GEN.get() != myGen) {
+                        return;
+                    }
+                    String marker = readSmallText(syncDoneFile);
+                    if (RecordingPolicy.isClipListedInSyncMarker(marker, clipName)) {
+                        sess.setRecordingState(RecordingPolicy.REC_STATE_USB_SAVED);
+                        ReadyBanner.show(
+                                sess.appContext(),
+                                RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_USB_SAVED, finalBytes, elapsedMs, partial),
+                                okAccent,
+                                4500L);
+                        BootLogger.logAlways("vav_rec usb_synced file=" + clipName
+                                + " waitMs=" + (SystemClock.uptimeMillis() - startMs));
+                        return;
+                    }
+                    String usbSt = readSmallText(usbStateFile);
+                    if (RecordingPolicy.isUsbMarkedAbsent(usbSt)) {
+                        ReadyBanner.show(
+                                sess.appContext(),
+                                RecordingPolicy.formatInternalOnlyBannerText(finalBytes, elapsedMs, partial),
+                                ReadyBanner.ACCENT_READY,
+                                3500L);
+                        BootLogger.logAlways("vav_rec usb_absent file=" + clipName
+                                + " waitMs=" + (SystemClock.uptimeMillis() - startMs));
+                        return;
+                    }
+                    if (!clipFile.exists()) {
+                        long nowMs = SystemClock.uptimeMillis();
+                        if (goneSinceMs < 0L) {
+                            goneSinceMs = nowMs;
+                        } else if ((nowMs - goneSinceMs) >= LEGACY_GONE_FLUSH_GRACE_MS) {
+                            sess.setRecordingState(RecordingPolicy.REC_STATE_USB_SAVED);
+                            ReadyBanner.show(
+                                    sess.appContext(),
+                                    RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_USB_SAVED, finalBytes, elapsedMs, partial),
+                                    okAccent,
+                                    4500L);
+                            BootLogger.logAlways("vav_rec usb_synced_legacy file=" + clipName
+                                    + " waitMs=" + (nowMs - startMs));
+                            return;
+                        }
+                    }
+                    try {
+                        Thread.sleep(USB_SYNC_POLL_MS);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                }
+                if (USB_WATCH_GEN.get() != myGen) {
+                    return;
+                }
+                if (!clipFile.exists()) {
+                    sess.setRecordingState(RecordingPolicy.REC_STATE_USB_SAVED);
+                    ReadyBanner.show(
+                            sess.appContext(),
+                            RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_USB_SAVED, finalBytes, elapsedMs, partial),
+                            okAccent,
+                            4500L);
+                } else {
+                    ReadyBanner.show(
+                            sess.appContext(),
+                            RecordingPolicy.formatUsbPendingTimeoutBannerText(),
+                            ReadyBanner.ACCENT_DISCARDED,
+                            3000L);
+                    BootLogger.logAlways("vav_rec usb_wait_timeout file=" + clipName);
+                }
+            }
+        }, "vav-usb-sync-watch");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static String readSmallText(File f) {
+        if (f == null || !f.isFile()) {
+            return "";
+        }
+        FileInputStream fis = null;
+        try {
+            fis = new FileInputStream(f);
+            byte[] buf = new byte[4096];
+            int total = 0;
+            while (total < buf.length) {
+                int n = fis.read(buf, total, buf.length - total);
+                if (n <= 0) {
+                    break;
+                }
+                total += n;
+            }
+            if (total <= 0) {
+                return "";
+            }
+            return new String(buf, 0, total, Charset.forName("UTF-8"));
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (fis != null) {
+                try {
+                    fis.close();
+                } catch (Throwable ignored) {
+                }
             }
         }
     }

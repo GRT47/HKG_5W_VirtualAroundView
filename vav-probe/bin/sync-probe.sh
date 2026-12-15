@@ -9,6 +9,8 @@ HEARTBEAT="$SRC_DIR/sync_daemon.txt"
 BOOT_LOG="$SRC_DIR/probe_boot.log"
 ACTIVE_FLAG="$SRC_DIR/.camera_active"
 SF_REQ="$SRC_DIR/.sf_req"
+USB_SYNC_DONE="$SRC_DIR/.usb_sync_done"
+USB_STATE_FILE="$SRC_DIR/.usb_state"
 
 renice 19 $$ 2>/dev/null
 renice -n 19 -p $$ 2>/dev/null
@@ -25,6 +27,7 @@ chmod 644 "$HEARTBEAT"
 ACTIVE_TICKS=0
 LAST_BOOT_SIG=""
 LAST_CAL_SIG=""
+LAST_USB_STATE=""
 
 is_camera_active() {
     local apid
@@ -35,7 +38,7 @@ is_camera_active() {
     IFS= read -r apid < "$ACTIVE_FLAG" 2>/dev/null
     if [ -n "$apid" ] && [ -d "/proc/$apid" ]; then
         ACTIVE_TICKS=$((ACTIVE_TICKS + 1))
-        if [ "$ACTIVE_TICKS" -lt 24 ]; then
+        if [ "$ACTIVE_TICKS" -lt 60 ]; then
             return 0
         fi
     fi
@@ -113,6 +116,51 @@ resolve_usb_dst() {
     return 1
 }
 
+set_usb_state() {
+    local st="$1"
+    if [ "$st" != "$LAST_USB_STATE" ]; then
+        echo "$st" > "$USB_STATE_FILE.tmp" 2>/dev/null
+        chmod 644 "$USB_STATE_FILE.tmp" 2>/dev/null
+        mv "$USB_STATE_FILE.tmp" "$USB_STATE_FILE" 2>/dev/null
+        LAST_USB_STATE="$st"
+    fi
+}
+
+sync_recordings() {
+    local rfile
+    local rname
+    local synced=""
+    local made_dir=0
+    [ -d "$REC_SRC" ] || return 0
+    is_camera_active && return 0
+    for rfile in "$REC_SRC"/*.mp4; do
+        [ -f "$rfile" ] || continue
+        if is_camera_active; then
+            break
+        fi
+        if [ "$made_dir" -eq 0 ]; then
+            mkdir -p "$USB_DST/recordings" 2>/dev/null
+            chmod 755 "$USB_DST/recordings" 2>/dev/null
+            made_dir=1
+        fi
+        rname="${rfile##*/}"
+        if copy_atomic "$rfile" "$USB_DST/recordings/$rname"; then
+            rm "$rfile" 2>/dev/null
+            if [ -z "$synced" ]; then
+                synced="$rname"
+            else
+                synced="$synced $rname"
+            fi
+        fi
+    done
+    if [ -n "$synced" ]; then
+        sync
+        echo "$synced" > "$USB_SYNC_DONE.tmp" 2>/dev/null
+        chmod 644 "$USB_SYNC_DONE.tmp" 2>/dev/null
+        mv "$USB_SYNC_DONE.tmp" "$USB_SYNC_DONE" 2>/dev/null
+    fi
+}
+
 while true; do
     if [ -f "$SF_REQ" ]; then
         IFS= read -r sf_dir < "$SF_REQ" 2>/dev/null
@@ -124,13 +172,17 @@ while true; do
     fi
 
     if is_camera_active; then
-        sleep 5
+        sleep 2
         continue
     fi
 
     USB_DST=$(resolve_usb_dst)
     if [ -n "$USB_DST" ]; then
+        set_usb_state "ready"
+        sync_recordings
+
         DID_WRITE=0
+        DID_SESSION=0
         for sdir in "$SRC_DIR"/session-*; do
             [ -d "$sdir" ] || continue
             if is_camera_active; then
@@ -147,23 +199,12 @@ while true; do
                 copy_tree "$sdir" "$USB_DST/$sname"
                 echo "ok $(date)" > "$sdir/.synced" 2>/dev/null
                 DID_WRITE=1
+                DID_SESSION=1
             fi
         done
 
-        if [ -d "$REC_SRC" ] && ! is_camera_active; then
-            mkdir -p "$USB_DST/recordings" 2>/dev/null
-            chmod 755 "$USB_DST/recordings" 2>/dev/null
-            for rfile in "$REC_SRC"/*.mp4; do
-                [ -f "$rfile" ] || continue
-                if is_camera_active; then
-                    break
-                fi
-                rname="${rfile##*/}"
-                if copy_atomic "$rfile" "$USB_DST/recordings/$rname"; then
-                    rm "$rfile" 2>/dev/null
-                    DID_WRITE=1
-                fi
-            done
+        if [ "$DID_SESSION" -eq 1 ]; then
+            sync_recordings
         fi
 
         if ! is_camera_active && [ -s "$BOOT_LOG" ]; then
@@ -194,8 +235,9 @@ while true; do
             sync
         fi
     else
+        set_usb_state "none"
         LAST_BOOT_SIG=""
         LAST_CAL_SIG=""
     fi
-    sleep 5
+    sleep 2
 done

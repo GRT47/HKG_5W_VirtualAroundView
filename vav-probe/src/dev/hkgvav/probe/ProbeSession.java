@@ -50,6 +50,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         public boolean showReadyNotice = true;
         public boolean debugLogging = false;
         public boolean forceFallbackTest = false;
+        public boolean hidePgsTest = false;
         public int targetFps = 10;
         public int maxDurationSec = 90;
         public int maxSessionMb = 40;
@@ -464,7 +465,8 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                     int rSt = recordingState;
                     if (rSt == RecordingPolicy.REC_STATE_RECORDING) hudSb.append("REC | ");
                     else if (rSt == RecordingPolicy.REC_STATE_SAVING) hudSb.append("SAVE | ");
-                    hudSb.append("VAV 0.5.18 | A:");
+                    else if (rSt == RecordingPolicy.REC_STATE_SAVED) hudSb.append("USB.. | ");
+                    hudSb.append("VAV 0.5.19 | A:");
                     appendFixed(hudSb, perf.liveArrFps(), 0);
                     hudSb.append(" R:");
                     appendFixed(hudSb, perf.liveRenFps(), 0);
@@ -472,7 +474,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                          .append(" | CAN UNSUPPORTED (WHL ERR)");
                     return hudSb.toString();
                 }
-                hudSb.append("VAV 0.5.18 ").append(shortModeTag())
+                hudSb.append("VAV 0.5.19 ").append(shortModeTag())
                      .append(" | RX:").append(rxFrames)
                      .append(" SAVE:").append(savedFrames)
                      .append(" | CAN UNSUPPORTED (WHL ERR)");
@@ -485,7 +487,8 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                 int rSt = recordingState;
                 if (rSt == RecordingPolicy.REC_STATE_RECORDING) hudSb.append("REC | ");
                 else if (rSt == RecordingPolicy.REC_STATE_SAVING) hudSb.append("SAVE | ");
-                hudSb.append("VAV 0.5.18 | A:");
+                else if (rSt == RecordingPolicy.REC_STATE_SAVED) hudSb.append("USB.. | ");
+                hudSb.append("VAV 0.5.19 | A:");
                 appendFixed(hudSb, perf.liveArrFps(), 0);
                 hudSb.append(" R:");
                 appendFixed(hudSb, perf.liveRenFps(), 0);
@@ -505,7 +508,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                 }
                 return hudSb.toString();
             }
-            hudSb.append("VAV 0.5.18 ").append(shortModeTag())
+            hudSb.append("VAV 0.5.19 ").append(shortModeTag())
                  .append(" | RX:").append(rxFrames)
                  .append(" SAVE:").append(savedFrames)
                  .append(" | G:");
@@ -931,7 +934,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.18 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.19 Report ===\n");
         sb.append("vehicle_profile=").append(cfg.vehicleProfile.id)
                 .append(" (").append(cfg.vehicleProfile.displayName).append(")")
                 .append(" cal_override=").append(cfg.vehicleProfile.isOverride ? "active" : "none")

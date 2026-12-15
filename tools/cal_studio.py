@@ -2862,13 +2862,16 @@ uniform float uCur[16];
 uniform float uDef[16];
 
 bool isRB(vec3 c) {
-  bool bl = (c.b > 0.36) && ((c.b - c.r) > 0.14) && ((c.b - c.g) > 0.09);
-  bool rd = (c.r > 0.48) && (c.g < 0.44) && (c.b < 0.44) && ((c.r - c.g) > 0.20) && ((c.r - c.b) > 0.22) && ((c.g - c.b) < 0.09);
+  bool bl = (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);
+  bool rd = (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
   return bl || rd;
 }
 bool isYL(vec3 c) {
-  return (c.r > 0.52) && (c.g > 0.46) && ((c.g - c.b) > 0.20) && ((c.r - c.b) > 0.24)
-      && ((c.r - c.g) < 0.14) && ((c.g - c.r) < 0.10);
+  float rg = c.r - c.g;
+  float gb = c.g - c.b;
+  float rb = c.r - c.b;
+  bool warmSat = (rg < 0.16) || ((rg < 0.22) && (gb > 0.26) && (rb > 0.42));
+  return (c.r > 0.45) && (c.g > 0.34) && (gb > 0.20) && (rb > 0.26) && ((c.g - c.r) < 0.08) && warmSat;
 }
 
 vec4 evalParam(float p[16], float vx, float vy) {
@@ -2916,16 +2919,24 @@ vec4 evalParam(float p[16], float vx, float vy) {
   vec2 uv = vec2(uPx / 1280.0, vPx / 720.0);
   vec3 c0 = texture(uCamTex, uv).rgb;
   if (uPgsMask > 0.5) {
-    vec2 d1 = vec2(4.2 / 720.0, 2.3 / 240.0);
-    vec2 d2 = vec2(4.2 / 720.0, -2.3 / 240.0);
+    vec2 dx = vec2(6.0 / 720.0, 0.0);
+    vec2 dy = vec2(0.0, 3.2 / 240.0);
+    vec2 d1 = dx + dy;
+    vec2 d2 = dx - dy;
     vec3 s1 = texture(uCamTex, uv - d1).rgb;
     vec3 s2 = texture(uCamTex, uv + d1).rgb;
     vec3 s3 = texture(uCamTex, uv - d2).rgb;
     vec3 s4 = texture(uCamTex, uv + d2).rgb;
-    if (isRB(c0) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)) return vec4(0.0);
-    bool yAny = isYL(c0) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4);
+    vec3 s5 = texture(uCamTex, uv - dx).rgb;
+    vec3 s6 = texture(uCamTex, uv + dx).rgb;
+    vec3 s7 = texture(uCamTex, uv - dy).rgb;
+    vec3 s8 = texture(uCamTex, uv + dy).rgb;
+    if (isRB(c0) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)
+        || isRB(s5) || isRB(s6) || isRB(s7) || isRB(s8)) return vec4(0.0);
+    bool yAny = isYL(c0) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4)
+        || isYL(s5) || isYL(s6) || isYL(s7) || isYL(s8);
     if (yAny) {
-      vec2 w1 = d1 * 1.8, w2 = d2 * 1.8;
+      vec2 w1 = d1 * 2.4, w2 = d2 * 2.4;
       bool ySolid = isYL(c0)
         && isYL(texture(uCamTex, uv - w1).rgb)
         && isYL(texture(uCamTex, uv + w1).rgb)
@@ -3010,21 +3021,24 @@ uniform float uPgsMask;
 uniform float uPremulOut;
 uniform float uZLockMode;
 bool isRB(vec3 c) {
-  bool bl = (c.b > 0.36) && ((c.b - c.r) > 0.14) && ((c.b - c.g) > 0.09);
-  bool rd = (c.r > 0.48) && (c.g < 0.44) && (c.b < 0.44) && ((c.r - c.g) > 0.20) && ((c.r - c.b) > 0.22) && ((c.g - c.b) < 0.09);
+  bool bl = (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);
+  bool rd = (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
   return bl || rd;
 }
 bool isYL(vec3 c) {
-  return (c.r > 0.52) && (c.g > 0.46) && ((c.g - c.b) > 0.20) && ((c.r - c.b) > 0.24)
-      && ((c.r - c.g) < 0.14) && ((c.g - c.r) < 0.10);
+  float rg = c.r - c.g;
+  float gb = c.g - c.b;
+  float rb = c.r - c.b;
+  bool warmSat = (rg < 0.16) || ((rg < 0.22) && (gb > 0.26) && (rb > 0.42));
+  return (c.r > 0.45) && (c.g > 0.34) && (gb > 0.20) && (rb > 0.26) && ((c.g - c.r) < 0.08) && warmSat;
 }
 void main() {
   if (vMeta.x < 0.02 || vMeta.y <= 0.0) discard;
   vec4 c0 = texture(sCam, vCamUv);
   bool pgsHit = false;
   if (uPgsMask > 0.5) {
-    vec2 dx = vec2(5.0 / 720.0, 0.0);
-    vec2 dy = vec2(0.0, 2.8 / 240.0);
+    vec2 dx = vec2(5.6 / 720.0, 0.0);
+    vec2 dy = vec2(0.0, 3.0 / 240.0);
     vec2 d1 = dx + dy;
     vec2 d2 = dx - dy;
     vec3 s1 = texture(sCam, vCamUv - d1).rgb;
@@ -3041,7 +3055,7 @@ void main() {
       bool yAny = isYL(c0.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4)
           || isYL(s5) || isYL(s6) || isYL(s7) || isYL(s8);
       if (yAny) {
-        vec2 w1 = d1 * 1.8, w2 = d2 * 1.8;
+        vec2 w1 = d1 * 2.4, w2 = d2 * 2.4;
         bool ySolid = isYL(c0.rgb)
             && isYL(texture(sCam, vCamUv - w1).rgb)
             && isYL(texture(sCam, vCamUv + w1).rgb)
@@ -3050,15 +3064,23 @@ void main() {
         if (!ySolid) pgsHit = true;
       }
     }
-    if (!pgsHit && max(c0.r, max(c0.g, c0.b)) < 0.26) {
-      vec2 oX = vec2(11.0 / 720.0, 0.0);
-      vec2 oY = vec2(0.0, 6.0 / 240.0);
+    if (!pgsHit && max(c0.r, max(c0.g, c0.b)) < 0.36) {
+      vec2 oX = dx * 1.55;
+      vec2 oY = dy * 1.55;
+      vec2 od1 = (oX + oY) * 0.72;
+      vec2 od2 = (oX - oY) * 0.72;
       vec3 n1 = texture(sCam, vCamUv - oX).rgb;
       vec3 n2 = texture(sCam, vCamUv + oX).rgb;
       vec3 n3 = texture(sCam, vCamUv - oY).rgb;
       vec3 n4 = texture(sCam, vCamUv + oY).rgb;
+      vec3 n5 = texture(sCam, vCamUv - od1).rgb;
+      vec3 n6 = texture(sCam, vCamUv + od1).rgb;
+      vec3 n7 = texture(sCam, vCamUv - od2).rgb;
+      vec3 n8 = texture(sCam, vCamUv + od2).rgb;
       if (isRB(n1) || isRB(n2) || isRB(n3) || isRB(n4)
-          || isYL(n1) || isYL(n2) || isYL(n3) || isYL(n4)) pgsHit = true;
+          || isRB(n5) || isRB(n6) || isRB(n7) || isRB(n8)
+          || isYL(n1) || isYL(n2) || isYL(n3) || isYL(n4)
+          || isYL(n5) || isYL(n6) || isYL(n7) || isYL(n8)) pgsHit = true;
     }
     if (pgsHit) {
       vec2 ix1 = vec2(15.0 / 720.0, 0.0);
@@ -3166,7 +3188,82 @@ void main() {
   vec3 slate = vec3(0.078, 0.098, 0.133);
   vec3 floorCol = clamp(wSample.rgb / max(wSample.a, 0.035), 0.0, 1.0);
   float vis = smoothstep(0.03, 0.16, wSample.a);
-  if (uEnhance > 0.01 && vis > 0.45) {
+  if (wSample.a < 0.22) {
+    float r1 = 10.0 / 1024.0;
+    vec4 sL = texture(sWorld, vWorldUv - vec2(r1, 0.0));
+    vec4 sR = texture(sWorld, vWorldUv + vec2(r1, 0.0));
+    vec4 sU = texture(sWorld, vWorldUv - vec2(0.0, r1));
+    vec4 sD = texture(sWorld, vWorldUv + vec2(0.0, r1));
+    float nearA = max(max(sL.a, sR.a), max(sU.a, sD.a));
+    if (nearA >= 0.15) {
+      vec3 fillC = vec3(0.0);
+      float fillW = 0.0;
+      if (sL.a > 0.20 && sR.a > 0.20) {
+        float wt = min(sL.a, sR.a);
+        fillC += 0.5 * (clamp(sL.rgb / sL.a, 0.0, 1.0) + clamp(sR.rgb / sR.a, 0.0, 1.0)) * wt;
+        fillW += wt;
+      }
+      if (sU.a > 0.20 && sD.a > 0.20) {
+        float wt = min(sU.a, sD.a);
+        fillC += 0.5 * (clamp(sU.rgb / sU.a, 0.0, 1.0) + clamp(sD.rgb / sD.a, 0.0, 1.0)) * wt;
+        fillW += wt;
+      }
+      float d1 = 7.5 / 1024.0;
+      vec4 sA1 = texture(sWorld, vWorldUv - vec2(d1, d1));
+      vec4 sB1 = texture(sWorld, vWorldUv + vec2(d1, d1));
+      if (sA1.a > 0.20 && sB1.a > 0.20) {
+        float wt = min(sA1.a, sB1.a);
+        fillC += 0.5 * (clamp(sA1.rgb / sA1.a, 0.0, 1.0) + clamp(sB1.rgb / sB1.a, 0.0, 1.0)) * wt;
+        fillW += wt;
+      }
+      vec4 sA2 = texture(sWorld, vWorldUv - vec2(d1, -d1));
+      vec4 sB2 = texture(sWorld, vWorldUv + vec2(d1, -d1));
+      if (sA2.a > 0.20 && sB2.a > 0.20) {
+        float wt = min(sA2.a, sB2.a);
+        fillC += 0.5 * (clamp(sA2.rgb / sA2.a, 0.0, 1.0) + clamp(sB2.rgb / sB2.a, 0.0, 1.0)) * wt;
+        fillW += wt;
+      }
+      if (fillW < 0.01) {
+        float r2 = 18.0 / 1024.0;
+        vec4 sL2 = texture(sWorld, vWorldUv - vec2(r2, 0.0));
+        vec4 sR2 = texture(sWorld, vWorldUv + vec2(r2, 0.0));
+        if (sL2.a > 0.20 && sR2.a > 0.20) {
+          float wt = min(sL2.a, sR2.a);
+          fillC += 0.5 * (clamp(sL2.rgb / sL2.a, 0.0, 1.0) + clamp(sR2.rgb / sR2.a, 0.0, 1.0)) * wt;
+          fillW += wt;
+        }
+        vec4 sU2 = texture(sWorld, vWorldUv - vec2(0.0, r2));
+        vec4 sD2 = texture(sWorld, vWorldUv + vec2(0.0, r2));
+        if (sU2.a > 0.20 && sD2.a > 0.20) {
+          float wt = min(sU2.a, sD2.a);
+          fillC += 0.5 * (clamp(sU2.rgb / sU2.a, 0.0, 1.0) + clamp(sD2.rgb / sD2.a, 0.0, 1.0)) * wt;
+          fillW += wt;
+        }
+        float d2 = 13.5 / 1024.0;
+        vec4 sC1 = texture(sWorld, vWorldUv - vec2(d2, d2));
+        vec4 sD1 = texture(sWorld, vWorldUv + vec2(d2, d2));
+        if (sC1.a > 0.20 && sD1.a > 0.20) {
+          float wt = min(sC1.a, sD1.a);
+          fillC += 0.5 * (clamp(sC1.rgb / sC1.a, 0.0, 1.0) + clamp(sD1.rgb / sD1.a, 0.0, 1.0)) * wt;
+          fillW += wt;
+        }
+        vec4 sC2 = texture(sWorld, vWorldUv - vec2(d2, -d2));
+        vec4 sD2 = texture(sWorld, vWorldUv + vec2(d2, -d2));
+        if (sC2.a > 0.20 && sD2.a > 0.20) {
+          float wt = min(sC2.a, sD2.a);
+          fillC += 0.5 * (clamp(sC2.rgb / sC2.a, 0.0, 1.0) + clamp(sD2.rgb / sD2.a, 0.0, 1.0)) * wt;
+          fillW += wt;
+        }
+      }
+      if (fillW >= 0.01) {
+        vec3 bridged = fillC / fillW;
+        float origMix = smoothstep(0.03, 0.22, wSample.a);
+        floorCol = mix(bridged, floorCol, origMix);
+        vis = max(vis, smoothstep(0.18, 0.45, fillW));
+      }
+    }
+  }
+  if (uEnhance > 0.01 && vis > 0.45 && wSample.a >= 0.22) {
     float stepUv = 1.35 / max(uFboSize, 512.0);
     vec4 n = unpremulWorld(vWorldUv + vec2(0.0, -stepUv));
     vec4 s = unpremulWorld(vWorldUv + vec2(0.0,  stepUv));
@@ -3235,30 +3332,41 @@ uniform float uInpaint;
 uniform float uAlphaScale;
 uniform float uEnhance;
 bool isRB(vec3 c) {
-  bool bl = (c.b > 0.36) && ((c.b - c.r) > 0.14) && ((c.b - c.g) > 0.09);
-  bool rd = (c.r > 0.48) && (c.g < 0.44) && (c.b < 0.44) && ((c.r - c.g) > 0.20) && ((c.r - c.b) > 0.22) && ((c.g - c.b) < 0.09);
+  bool bl = (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);
+  bool rd = (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
   return bl || rd;
 }
 bool isYL(vec3 c) {
-  return (c.r > 0.52) && (c.g > 0.46) && ((c.g - c.b) > 0.20) && ((c.r - c.b) > 0.24)
-      && ((c.r - c.g) < 0.14) && ((c.g - c.r) < 0.10);
+  float rg = c.r - c.g;
+  float gb = c.g - c.b;
+  float rb = c.r - c.b;
+  bool warmSat = (rg < 0.16) || ((rg < 0.22) && (gb > 0.26) && (rb > 0.42));
+  return (c.r > 0.45) && (c.g > 0.34) && (gb > 0.20) && (rb > 0.26) && ((c.g - c.r) < 0.08) && warmSat;
 }
 void main() {
   if (vAlpha < 0.01) discard;
   vec4 liveC = texture(sCam, vCamUv);
   bool isPgs = false;
   if (uPgsMask > 0.5) {
-    vec2 d1 = vec2(4.2 / 720.0, 2.3 / 240.0);
-    vec2 d2 = vec2(4.2 / 720.0, -2.3 / 240.0);
+    vec2 dx = vec2(6.0 / 720.0, 0.0);
+    vec2 dy = vec2(0.0, 3.2 / 240.0);
+    vec2 d1 = dx + dy;
+    vec2 d2 = dx - dy;
     vec3 s1 = texture(sCam, vCamUv - d1).rgb;
     vec3 s2 = texture(sCam, vCamUv + d1).rgb;
     vec3 s3 = texture(sCam, vCamUv - d2).rgb;
     vec3 s4 = texture(sCam, vCamUv + d2).rgb;
-    isPgs = isRB(liveC.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4);
+    vec3 s5 = texture(sCam, vCamUv - dx).rgb;
+    vec3 s6 = texture(sCam, vCamUv + dx).rgb;
+    vec3 s7 = texture(sCam, vCamUv - dy).rgb;
+    vec3 s8 = texture(sCam, vCamUv + dy).rgb;
+    isPgs = isRB(liveC.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)
+        || isRB(s5) || isRB(s6) || isRB(s7) || isRB(s8);
     if (!isPgs) {
-      bool yAny = isYL(liveC.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4);
+      bool yAny = isYL(liveC.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4)
+          || isYL(s5) || isYL(s6) || isYL(s7) || isYL(s8);
       if (yAny) {
-        vec2 w1 = d1 * 1.8, w2 = d2 * 1.8;
+        vec2 w1 = d1 * 2.4, w2 = d2 * 2.4;
         bool ySolid = isYL(liveC.rgb)
             && isYL(texture(sCam, vCamUv - w1).rgb)
             && isYL(texture(sCam, vCamUv + w1).rgb)
@@ -3269,19 +3377,21 @@ void main() {
     }
     if (isPgs) {
       if (uInpaint < 0.5) discard;
-      vec3 acc = vec3(0.0); float cnt = 0.0;
-      vec2 o1 = vec2(4.2 / 720.0, 0.0) * 3.5;
-      vec2 o2 = vec2(0.0, 2.3 / 240.0) * 3.5;
+      vec3 accB = vec3(0.0); vec3 accA = vec3(0.0);
+      float cntB = 0.0; float cntA = 0.0;
+      vec2 o1 = dx * 2.5;
+      vec2 o2 = dy * 2.5;
       vec3 n1 = texture(sCam, vCamUv - o1).rgb;
       vec3 n2 = texture(sCam, vCamUv + o1).rgb;
       vec3 n3 = texture(sCam, vCamUv - o2).rgb;
       vec3 n4 = texture(sCam, vCamUv + o2).rgb;
-      if (!isRB(n1) && !isYL(n1)) { acc += n1; cnt += 1.0; }
-      if (!isRB(n2) && !isYL(n2)) { acc += n2; cnt += 1.0; }
-      if (!isRB(n3) && !isYL(n3)) { acc += n3; cnt += 1.0; }
-      if (!isRB(n4) && !isYL(n4)) { acc += n4; cnt += 1.0; }
-      if (cnt < 0.5) discard;
-      liveC.rgb = acc / cnt;
+      if (!isRB(n1) && !isYL(n1)) { accA += n1; cntA += 1.0; if (max(n1.r, max(n1.g, n1.b)) >= 0.24) { accB += n1; cntB += 1.0; } }
+      if (!isRB(n2) && !isYL(n2)) { accA += n2; cntA += 1.0; if (max(n2.r, max(n2.g, n2.b)) >= 0.24) { accB += n2; cntB += 1.0; } }
+      if (!isRB(n3) && !isYL(n3)) { accA += n3; cntA += 1.0; if (max(n3.r, max(n3.g, n3.b)) >= 0.24) { accB += n3; cntB += 1.0; } }
+      if (!isRB(n4) && !isYL(n4)) { accA += n4; cntA += 1.0; if (max(n4.r, max(n4.g, n4.b)) >= 0.24) { accB += n4; cntB += 1.0; } }
+      if (cntB >= 0.5) liveC.rgb = accB / cntB;
+      else if (cntA >= 0.5) liveC.rgb = accA / cntA;
+      else discard;
     }
   }
   if (uEnhance > 0.01 && !isPgs) {

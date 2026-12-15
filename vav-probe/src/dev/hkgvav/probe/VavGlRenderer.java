@@ -47,7 +47,7 @@ public final class VavGlRenderer {
     private static final int HUD_BMP_H = 36;
     private static final int TITLE_BMP_W = 248;
     private static final int TITLE_BMP_H = 34;
-    private static final int REC_BMP_W = 260;
+    private static final int REC_BMP_W = 280;
     private static final int REC_BMP_H = 38;
     private static final long MIN_FUSE_INTERVAL_MS = 60L;
     private static final long HUD_UPDATE_INTERVAL_MS = 500L;
@@ -125,13 +125,16 @@ public final class VavGlRenderer {
             + "varying vec2 vCamUv;\n"
             + "varying vec2 vMeta;\n"
             + "bool isRB(vec3 c) {\n"
-            + "  bool bl = (c.b > 0.36) && ((c.b - c.r) > 0.14) && ((c.b - c.g) > 0.09);\n"
-            + "  bool rd = (c.r > 0.48) && (c.g < 0.44) && (c.b < 0.44) && ((c.r - c.g) > 0.20) && ((c.r - c.b) > 0.22) && ((c.g - c.b) < 0.09);\n"
+            + "  bool bl = (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);\n"
+            + "  bool rd = (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);\n"
             + "  return bl || rd;\n"
             + "}\n"
             + "bool isYL(vec3 c) {\n"
-            + "  return (c.r > 0.52) && (c.g > 0.46) && ((c.g - c.b) > 0.20) && ((c.r - c.b) > 0.24)\n"
-            + "            && ((c.r - c.g) < 0.14) && ((c.g - c.r) < 0.10);\n"
+            + "  float rg = c.r - c.g;\n"
+            + "  float gb = c.g - c.b;\n"
+            + "  float rb = c.r - c.b;\n"
+            + "  bool warmSat = (rg < 0.16) || ((rg < 0.22) && (gb > 0.26) && (rb > 0.42));\n"
+            + "  return (c.r > 0.45) && (c.g > 0.34) && (gb > 0.20) && (rb > 0.26) && ((c.g - c.r) < 0.08) && warmSat;\n"
             + "}\n"
             + "void main() {\n"
             + "  if (vMeta.x < 0.02 || vMeta.y <= 0.0) discard;\n"
@@ -151,8 +154,8 @@ public final class VavGlRenderer {
             + "  bool yAny = isYL(c0.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4)\n"
             + "      || isYL(s5) || isYL(s6) || isYL(s7) || isYL(s8);\n"
             + "  if (yAny) {\n"
-            + "    vec2 w1 = d1 * 1.8;\n"
-            + "    vec2 w2 = d2 * 1.8;\n"
+            + "    vec2 w1 = d1 * 2.4;\n"
+            + "    vec2 w2 = d2 * 2.4;\n"
             + "    bool ySolid = isYL(c0.rgb)\n"
             + "        && isYL(texture2D(sCam, vCamUv - w1).rgb)\n"
             + "        && isYL(texture2D(sCam, vCamUv + w1).rgb)\n"
@@ -160,15 +163,23 @@ public final class VavGlRenderer {
             + "        && isYL(texture2D(sCam, vCamUv + w2).rgb);\n"
             + "    if (!ySolid) discard;\n"
             + "  }\n"
-            + "  if (max(c0.r, max(c0.g, c0.b)) < 0.20) {\n"
-            + "    vec2 oX = uSteps.xy * 2.2;\n"
-            + "    vec2 oY = uSteps.zw * 2.15;\n"
+            + "  if (max(c0.r, max(c0.g, c0.b)) < 0.36) {\n"
+            + "    vec2 oX = uSteps.xy * 1.55;\n"
+            + "    vec2 oY = uSteps.zw * 1.55;\n"
+            + "    vec2 od1 = (oX + oY) * 0.72;\n"
+            + "    vec2 od2 = (oX - oY) * 0.72;\n"
             + "    vec3 n1 = texture2D(sCam, vCamUv - oX).rgb;\n"
             + "    vec3 n2 = texture2D(sCam, vCamUv + oX).rgb;\n"
             + "    vec3 n3 = texture2D(sCam, vCamUv - oY).rgb;\n"
             + "    vec3 n4 = texture2D(sCam, vCamUv + oY).rgb;\n"
+            + "    vec3 n5 = texture2D(sCam, vCamUv - od1).rgb;\n"
+            + "    vec3 n6 = texture2D(sCam, vCamUv + od1).rgb;\n"
+            + "    vec3 n7 = texture2D(sCam, vCamUv - od2).rgb;\n"
+            + "    vec3 n8 = texture2D(sCam, vCamUv + od2).rgb;\n"
             + "    if (isRB(n1) || isRB(n2) || isRB(n3) || isRB(n4)\n"
-            + "        || isYL(n1) || isYL(n2) || isYL(n3) || isYL(n4)) discard;\n"
+            + "        || isRB(n5) || isRB(n6) || isRB(n7) || isRB(n8)\n"
+            + "        || isYL(n1) || isYL(n2) || isYL(n3) || isYL(n4)\n"
+            + "        || isYL(n5) || isYL(n6) || isYL(n7) || isYL(n8)) discard;\n"
             + "  }\n"
             + "  float glareW = (c0.r > 0.94 && c0.g > 0.94 && c0.b > 0.94) ? 0.25 : 1.0;\n"
             + "  float alpha = vMeta.x * glareW;\n"
@@ -198,8 +209,83 @@ public final class VavGlRenderer {
             + "void main() {\n"
             + "  vec4 wSample = texture2D(sWorld, vWorldUv);\n"
             + "  vec3 slate = vec3(0.078, 0.098, 0.133);\n"
-            + "  vec3 floorCol = wSample.rgb / max(wSample.a, 0.035);\n"
+            + "  vec3 floorCol = clamp(wSample.rgb / max(wSample.a, 0.035), 0.0, 1.0);\n"
             + "  float vis = smoothstep(0.03, 0.16, wSample.a);\n"
+            + "  if (wSample.a < 0.22) {\n"
+            + "    float r1 = 10.0 / 1024.0;\n"
+            + "    vec4 sL = texture2D(sWorld, vWorldUv - vec2(r1, 0.0));\n"
+            + "    vec4 sR = texture2D(sWorld, vWorldUv + vec2(r1, 0.0));\n"
+            + "    vec4 sU = texture2D(sWorld, vWorldUv - vec2(0.0, r1));\n"
+            + "    vec4 sD = texture2D(sWorld, vWorldUv + vec2(0.0, r1));\n"
+            + "    float nearA = max(max(sL.a, sR.a), max(sU.a, sD.a));\n"
+            + "    if (nearA >= 0.15) {\n"
+            + "      vec3 fillC = vec3(0.0);\n"
+            + "      float fillW = 0.0;\n"
+            + "      if (sL.a > 0.20 && sR.a > 0.20) {\n"
+            + "        float wt = min(sL.a, sR.a);\n"
+            + "        fillC += 0.5 * (clamp(sL.rgb / sL.a, 0.0, 1.0) + clamp(sR.rgb / sR.a, 0.0, 1.0)) * wt;\n"
+            + "        fillW += wt;\n"
+            + "      }\n"
+            + "      if (sU.a > 0.20 && sD.a > 0.20) {\n"
+            + "        float wt = min(sU.a, sD.a);\n"
+            + "        fillC += 0.5 * (clamp(sU.rgb / sU.a, 0.0, 1.0) + clamp(sD.rgb / sD.a, 0.0, 1.0)) * wt;\n"
+            + "        fillW += wt;\n"
+            + "      }\n"
+            + "      float d1 = 7.5 / 1024.0;\n"
+            + "      vec4 sA1 = texture2D(sWorld, vWorldUv - vec2(d1, d1));\n"
+            + "      vec4 sB1 = texture2D(sWorld, vWorldUv + vec2(d1, d1));\n"
+            + "      if (sA1.a > 0.20 && sB1.a > 0.20) {\n"
+            + "        float wt = min(sA1.a, sB1.a);\n"
+            + "        fillC += 0.5 * (clamp(sA1.rgb / sA1.a, 0.0, 1.0) + clamp(sB1.rgb / sB1.a, 0.0, 1.0)) * wt;\n"
+            + "        fillW += wt;\n"
+            + "      }\n"
+            + "      vec4 sA2 = texture2D(sWorld, vWorldUv - vec2(d1, -d1));\n"
+            + "      vec4 sB2 = texture2D(sWorld, vWorldUv + vec2(d1, -d1));\n"
+            + "      if (sA2.a > 0.20 && sB2.a > 0.20) {\n"
+            + "        float wt = min(sA2.a, sB2.a);\n"
+            + "        fillC += 0.5 * (clamp(sA2.rgb / sA2.a, 0.0, 1.0) + clamp(sB2.rgb / sB2.a, 0.0, 1.0)) * wt;\n"
+            + "        fillW += wt;\n"
+            + "      }\n"
+            + "      if (fillW < 0.01) {\n"
+            + "        float r2 = 18.0 / 1024.0;\n"
+            + "        vec4 sL2 = texture2D(sWorld, vWorldUv - vec2(r2, 0.0));\n"
+            + "        vec4 sR2 = texture2D(sWorld, vWorldUv + vec2(r2, 0.0));\n"
+            + "        if (sL2.a > 0.20 && sR2.a > 0.20) {\n"
+            + "          float wt = min(sL2.a, sR2.a);\n"
+            + "          fillC += 0.5 * (clamp(sL2.rgb / sL2.a, 0.0, 1.0) + clamp(sR2.rgb / sR2.a, 0.0, 1.0)) * wt;\n"
+            + "          fillW += wt;\n"
+            + "        }\n"
+            + "        vec4 sU2 = texture2D(sWorld, vWorldUv - vec2(0.0, r2));\n"
+            + "        vec4 sD2 = texture2D(sWorld, vWorldUv + vec2(0.0, r2));\n"
+            + "        if (sU2.a > 0.20 && sD2.a > 0.20) {\n"
+            + "          float wt = min(sU2.a, sD2.a);\n"
+            + "          fillC += 0.5 * (clamp(sU2.rgb / sU2.a, 0.0, 1.0) + clamp(sD2.rgb / sD2.a, 0.0, 1.0)) * wt;\n"
+            + "          fillW += wt;\n"
+            + "        }\n"
+            + "        float d2 = 13.5 / 1024.0;\n"
+            + "        vec4 sC1 = texture2D(sWorld, vWorldUv - vec2(d2, d2));\n"
+            + "        vec4 sD1 = texture2D(sWorld, vWorldUv + vec2(d2, d2));\n"
+            + "        if (sC1.a > 0.20 && sD1.a > 0.20) {\n"
+            + "          float wt = min(sC1.a, sD1.a);\n"
+            + "          fillC += 0.5 * (clamp(sC1.rgb / sC1.a, 0.0, 1.0) + clamp(sD1.rgb / sD1.a, 0.0, 1.0)) * wt;\n"
+            + "          fillW += wt;\n"
+            + "        }\n"
+            + "        vec4 sC2 = texture2D(sWorld, vWorldUv - vec2(d2, -d2));\n"
+            + "        vec4 sD2 = texture2D(sWorld, vWorldUv + vec2(d2, -d2));\n"
+            + "        if (sC2.a > 0.20 && sD2.a > 0.20) {\n"
+            + "          float wt = min(sC2.a, sD2.a);\n"
+            + "          fillC += 0.5 * (clamp(sC2.rgb / sC2.a, 0.0, 1.0) + clamp(sD2.rgb / sD2.a, 0.0, 1.0)) * wt;\n"
+            + "          fillW += wt;\n"
+            + "        }\n"
+            + "      }\n"
+            + "      if (fillW >= 0.01) {\n"
+            + "        vec3 bridged = fillC / fillW;\n"
+            + "        float origMix = smoothstep(0.03, 0.22, wSample.a);\n"
+            + "        floorCol = mix(bridged, floorCol, origMix);\n"
+            + "        vis = max(vis, smoothstep(0.18, 0.45, fillW));\n"
+            + "      }\n"
+            + "    }\n"
+            + "  }\n"
             + "  gl_FragColor = vec4(mix(slate, floorCol, vis), 1.0);\n"
             + "}\n";
 
@@ -234,13 +320,16 @@ public final class VavGlRenderer {
             + "varying vec2 vCamUv;\n"
             + "varying float vAlpha;\n"
             + "bool isRB(vec3 c) {\n"
-            + "  bool bl = (c.b > 0.36) && ((c.b - c.r) > 0.14) && ((c.b - c.g) > 0.09);\n"
-            + "  bool rd = (c.r > 0.48) && (c.g < 0.44) && (c.b < 0.44) && ((c.r - c.g) > 0.20) && ((c.r - c.b) > 0.22) && ((c.g - c.b) < 0.09);\n"
+            + "  bool bl = (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);\n"
+            + "  bool rd = (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);\n"
             + "  return bl || rd;\n"
             + "}\n"
             + "bool isYL(vec3 c) {\n"
-            + "  return (c.r > 0.52) && (c.g > 0.46) && ((c.g - c.b) > 0.20) && ((c.r - c.b) > 0.24)\n"
-            + "            && ((c.r - c.g) < 0.14) && ((c.g - c.r) < 0.10);\n"
+            + "  float rg = c.r - c.g;\n"
+            + "  float gb = c.g - c.b;\n"
+            + "  float rb = c.r - c.b;\n"
+            + "  bool warmSat = (rg < 0.16) || ((rg < 0.22) && (gb > 0.26) && (rb > 0.42));\n"
+            + "  return (c.r > 0.45) && (c.g > 0.34) && (gb > 0.20) && (rb > 0.26) && ((c.g - c.r) < 0.08) && warmSat;\n"
             + "}\n"
             + "void main() {\n"
             + "  if (vAlpha < 0.01) discard;\n"
@@ -251,12 +340,18 @@ public final class VavGlRenderer {
             + "  vec3 s2 = texture2D(sCam, vCamUv + d1).rgb;\n"
             + "  vec3 s3 = texture2D(sCam, vCamUv - d2).rgb;\n"
             + "  vec3 s4 = texture2D(sCam, vCamUv + d2).rgb;\n"
-            + "  bool isPgs = isRB(liveC.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4);\n"
+            + "  vec3 s5 = texture2D(sCam, vCamUv - uSteps.xy).rgb;\n"
+            + "  vec3 s6 = texture2D(sCam, vCamUv + uSteps.xy).rgb;\n"
+            + "  vec3 s7 = texture2D(sCam, vCamUv - uSteps.zw).rgb;\n"
+            + "  vec3 s8 = texture2D(sCam, vCamUv + uSteps.zw).rgb;\n"
+            + "  bool isPgs = isRB(liveC.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)\n"
+            + "      || isRB(s5) || isRB(s6) || isRB(s7) || isRB(s8);\n"
             + "  if (!isPgs) {\n"
-            + "    bool yAny = isYL(liveC.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4);\n"
+            + "    bool yAny = isYL(liveC.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4)\n"
+            + "        || isYL(s5) || isYL(s6) || isYL(s7) || isYL(s8);\n"
             + "    if (yAny) {\n"
-            + "      vec2 w1 = d1 * 1.8;\n"
-            + "      vec2 w2 = d2 * 1.8;\n"
+            + "      vec2 w1 = d1 * 2.4;\n"
+            + "      vec2 w2 = d2 * 2.4;\n"
             + "      bool ySolid = isYL(liveC.rgb)\n"
             + "          && isYL(texture2D(sCam, vCamUv - w1).rgb)\n"
             + "          && isYL(texture2D(sCam, vCamUv + w1).rgb)\n"
@@ -267,20 +362,23 @@ public final class VavGlRenderer {
             + "  }\n"
             + "  if (isPgs) {\n"
             + "    if (uInpaint < 0.5) discard;\n"
-            + "    vec3 acc = vec3(0.0);\n"
-            + "    float cnt = 0.0;\n"
-            + "    vec2 o1 = uSteps.xy * 3.5;\n"
-            + "    vec2 o2 = uSteps.zw * 3.5;\n"
+            + "    vec3 accB = vec3(0.0);\n"
+            + "    vec3 accA = vec3(0.0);\n"
+            + "    float cntB = 0.0;\n"
+            + "    float cntA = 0.0;\n"
+            + "    vec2 o1 = uSteps.xy * 2.5;\n"
+            + "    vec2 o2 = uSteps.zw * 2.5;\n"
             + "    vec3 n1 = texture2D(sCam, vCamUv - o1).rgb;\n"
             + "    vec3 n2 = texture2D(sCam, vCamUv + o1).rgb;\n"
             + "    vec3 n3 = texture2D(sCam, vCamUv - o2).rgb;\n"
             + "    vec3 n4 = texture2D(sCam, vCamUv + o2).rgb;\n"
-            + "    if (!isRB(n1) && !isYL(n1)) { acc += n1; cnt += 1.0; }\n"
-            + "    if (!isRB(n2) && !isYL(n2)) { acc += n2; cnt += 1.0; }\n"
-            + "    if (!isRB(n3) && !isYL(n3)) { acc += n3; cnt += 1.0; }\n"
-            + "    if (!isRB(n4) && !isYL(n4)) { acc += n4; cnt += 1.0; }\n"
-            + "    if (cnt < 0.5) discard;\n"
-            + "    liveC.rgb = acc / cnt;\n"
+            + "    if (!isRB(n1) && !isYL(n1)) { accA += n1; cntA += 1.0; if (max(n1.r, max(n1.g, n1.b)) >= 0.24) { accB += n1; cntB += 1.0; } }\n"
+            + "    if (!isRB(n2) && !isYL(n2)) { accA += n2; cntA += 1.0; if (max(n2.r, max(n2.g, n2.b)) >= 0.24) { accB += n2; cntB += 1.0; } }\n"
+            + "    if (!isRB(n3) && !isYL(n3)) { accA += n3; cntA += 1.0; if (max(n3.r, max(n3.g, n3.b)) >= 0.24) { accB += n3; cntB += 1.0; } }\n"
+            + "    if (!isRB(n4) && !isYL(n4)) { accA += n4; cntA += 1.0; if (max(n4.r, max(n4.g, n4.b)) >= 0.24) { accB += n4; cntB += 1.0; } }\n"
+            + "    if (cntB >= 0.5) liveC.rgb = accB / cntB;\n"
+            + "    else if (cntA >= 0.5) liveC.rgb = accA / cntA;\n"
+            + "    else discard;\n"
             + "  }\n"
             + "  gl_FragColor = vec4(liveC.rgb, vAlpha);\n"
             + "}\n";
@@ -1204,8 +1302,8 @@ public final class VavGlRenderer {
         GLES20.glUniform1f(fuseUDepthBias, depthBias);
         GLES20.glUniform1f(fuseUPremulOut, useDstOver ? 1.0f : 0.0f);
 
-        float dxN = 5.0f / 720.0f;
-        float dyN = 2.8f / 240.0f;
+        float dxN = 5.6f / 720.0f;
+        float dyN = 3.0f / 240.0f;
         GLES20.glUniform4f(fuseUSteps,
                 texMat[0] * dxN, texMat[1] * dxN,
                 texMat[4] * dyN, texMat[5] * dyN);
@@ -1363,8 +1461,8 @@ public final class VavGlRenderer {
         GLES20.glUniform1f(wdgUCamX, camX);
         double yawRad = Math.toRadians(session != null ? session.config().yawOffsetDeg : 0.0);
         GLES20.glUniform2f(wdgUCamYawCS, (float) Math.cos(yawRad), (float) Math.sin(yawRad));
-        float dxN = 4.2f / 720.0f;
-        float dyN = 2.3f / 240.0f;
+        float dxN = 6.0f / 720.0f;
+        float dyN = 3.2f / 240.0f;
         GLES20.glUniform4f(wdgUSteps,
                 texMat[0] * dxN, texMat[1] * dxN,
                 texMat[4] * dyN, texMat[5] * dyN);
@@ -1562,7 +1660,7 @@ public final class VavGlRenderer {
             return;
         }
         long now = SystemClock.uptimeMillis();
-        if ((st == RecordingPolicy.REC_STATE_SAVED
+        if ((st == RecordingPolicy.REC_STATE_USB_SAVED
                 || st == RecordingPolicy.REC_STATE_DISCARDED
                 || st == RecordingPolicy.REC_STATE_FAILED)
                 && (now - session.recordingStateChangedMs() >= REC_DONE_SHOW_MS)) {
@@ -1594,10 +1692,10 @@ public final class VavGlRenderer {
         if (st == RecordingPolicy.REC_STATE_RECORDING) {
             borderCol = 0xFFEF4444;
             dotCol = ((sec & 1L) == 0L) ? 0xFFFF3B30 : 0xFF991B1B;
-        } else if (st == RecordingPolicy.REC_STATE_SAVING) {
+        } else if (st == RecordingPolicy.REC_STATE_SAVING || st == RecordingPolicy.REC_STATE_SAVED) {
             borderCol = 0xFFF59E0B;
             dotCol = 0xFFF59E0B;
-        } else if (st == RecordingPolicy.REC_STATE_SAVED) {
+        } else if (st == RecordingPolicy.REC_STATE_USB_SAVED) {
             borderCol = 0xFF22C55E;
             dotCol = 0xFF22C55E;
         } else if (st == RecordingPolicy.REC_STATE_DISCARDED) {
@@ -1829,7 +1927,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.18";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.19";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

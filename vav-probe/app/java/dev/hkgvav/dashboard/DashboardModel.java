@@ -223,7 +223,7 @@ public final class DashboardModel {
                 "hscan_mux 차속·조향각·기어 실시간 수신 (필수)",
                 true));
 
-        // Category 2: 진단 · 고급 (7)
+        // Category 2: 진단 · 고급 (8)
         list.add(toggle("debug_logging", CAT_DIAGNOSTIC,
                 "USB 상세 진단 로그 저장",
                 "세션 CSV · report · dmesg · logcat을 USB에 동기화",
@@ -241,6 +241,11 @@ public final class DashboardModel {
         list.add(toggle("force_fallback_test", CAT_DIAGNOSTIC,
                 "강제 폴백 테스트 (1.0초 후)",
                 "후진 1.0초 후 순정 카메라 복귀 동작 테스트용",
+                false));
+
+        list.add(toggle("hide_pgs_test", CAT_DIAGNOSTIC,
+                "순정 가이드라인 원천 OFF 테스트",
+                "후진 시 IPgsService 가이드라인 OFF 요청·API 덤프 (종료 시 복구)",
                 false));
 
         list.add(segmented("target_fps", CAT_DIAGNOSTIC,

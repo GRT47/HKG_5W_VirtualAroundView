@@ -13,6 +13,8 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -156,23 +158,19 @@ public final class SystemInspector {
 
         sb.append("\n=== IPgsService (com.hkmc.micom.pgs) ===\n");
         try {
-            Class<?> smCls = Class.forName("android.os.ServiceManager");
-            Method getSvc = smCls.getMethod("getService", String.class);
-            IBinder binder = (IBinder) getSvc.invoke(null, "com.hkmc.micom.pgs");
-            if (binder == null) {
-                sb.append("binder=null\n");
+            Object pgs = getPgsServiceProxy(ctx);
+            if (pgs == null) {
+                sb.append("pgs_proxy=null\n");
             } else {
-                ClassLoader cl = ctx != null ? ctx.getClassLoader() : SystemInspector.class.getClassLoader();
-                Class<?> stubCls = Class.forName("com.hkmc.pgs.IPgsService$Stub", false, cl);
-                Method asIf = stubCls.getMethod("asInterface", IBinder.class);
-                Object pgs = asIf.invoke(null, binder);
-                sb.append("pgs_proxy=").append(pgs == null ? "null" : pgs.getClass().getName()).append('\n');
-                if (pgs != null) {
-                    sb.append("isHandoverCompleted=").append(safeInvoke(pgs, "isHandoverCompleted")).append('\n');
-                    sb.append("getHandoverStatus=").append(safeInvoke(pgs, "getHandoverStatus")).append('\n');
-                    sb.append("getRvmGuideLineState=").append(safeInvoke(pgs, "getRvmGuideLineState")).append('\n');
-                    sb.append("isSupportDynamicGuideLine=").append(safeInvoke(pgs, "isSupportDynamicGuideLine")).append('\n');
-                    sb.append("isSupportRvmRearView=").append(safeInvoke(pgs, "isSupportRvmRearView")).append('\n');
+                sb.append("pgs_proxy=").append(pgs.getClass().getName()).append('\n');
+                sb.append("isHandoverCompleted=").append(safeInvoke(pgs, "isHandoverCompleted")).append('\n');
+                sb.append("getHandoverStatus=").append(safeInvoke(pgs, "getHandoverStatus")).append('\n');
+                sb.append("getRvmGuideLineState=").append(safeInvoke(pgs, "getRvmGuideLineState")).append('\n');
+                sb.append("isSupportDynamicGuideLine=").append(safeInvoke(pgs, "isSupportDynamicGuideLine")).append('\n');
+                sb.append("isSupportRvmRearView=").append(safeInvoke(pgs, "isSupportRvmRearView")).append('\n');
+                String apiSummary = dumpPgsApiSummary(ctx);
+                if (apiSummary.length() > 0) {
+                    sb.append(apiSummary).append('\n');
                 }
             }
         } catch (Throwable t) {
@@ -476,6 +474,138 @@ public final class SystemInspector {
         } catch (Throwable t) {
             return "";
         }
+    }
+
+    private static Object getPgsServiceProxy(Context ctx) {
+        try {
+            Class<?> smCls = Class.forName("android.os.ServiceManager");
+            Method getSvc = smCls.getMethod("getService", String.class);
+            IBinder binder = (IBinder) getSvc.invoke(null, "com.hkmc.micom.pgs");
+            if (binder == null) {
+                return null;
+            }
+            ClassLoader cl = ctx != null ? ctx.getClassLoader() : SystemInspector.class.getClassLoader();
+            Class<?> stubCls = Class.forName("com.hkmc.pgs.IPgsService$Stub", false, cl);
+            Method asIf = stubCls.getMethod("asInterface", IBinder.class);
+            return asIf.invoke(null, binder);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static int queryRvmGuideLineState(Context ctx) {
+        try {
+            Object pgs = getPgsServiceProxy(ctx);
+            if (pgs == null) {
+                return -1;
+            }
+            Method m = pgs.getClass().getMethod("getRvmGuideLineState");
+            Object res = m.invoke(pgs);
+            return (res instanceof Number) ? ((Number) res).intValue() : -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    public static String requestRvmGuideLineState(Context ctx, int state) {
+        try {
+            Object pgs = getPgsServiceProxy(ctx);
+            if (pgs == null) {
+                return "err:pgs_null";
+            }
+            Method m = pgs.getClass().getMethod("requestGuideLineState", int.class);
+            m.invoke(pgs, Integer.valueOf(state));
+            return "ok";
+        } catch (Throwable t) {
+            return "err:" + t.getClass().getSimpleName() + "(" + t.getMessage() + ")";
+        }
+    }
+
+    public static String dumpPgsApiSummary(Context ctx) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            Object pgs = getPgsServiceProxy(ctx);
+            Class<?> ifCls = null;
+            try {
+                ClassLoader cl = ctx != null ? ctx.getClassLoader() : SystemInspector.class.getClassLoader();
+                ifCls = Class.forName("com.hkmc.pgs.IPgsService", false, cl);
+            } catch (Throwable ignored) {
+            }
+            Class<?> inspectCls = (ifCls != null) ? ifCls : (pgs != null ? pgs.getClass() : null);
+            if (inspectCls != null) {
+                Method[] ms = inspectCls.getDeclaredMethods();
+                List<String> sigs = new ArrayList<String>(ms.length);
+                List<String> reads = new ArrayList<String>();
+                for (int i = 0; i < ms.length; i++) {
+                    Method m = ms[i];
+                    String name = m.getName();
+                    Class<?>[] pts = m.getParameterTypes();
+                    StringBuilder sig = new StringBuilder();
+                    sig.append(name).append('(');
+                    for (int p = 0; p < pts.length; p++) {
+                        if (p > 0) sig.append(',');
+                        sig.append(pts[p].getSimpleName());
+                    }
+                    sig.append(")->").append(m.getReturnType().getSimpleName());
+                    sigs.add(sig.toString());
+
+                    if (pgs != null && pts.length == 0
+                            && (name.startsWith("get") || name.startsWith("is"))
+                            && !"getClass".equals(name)
+                            && !"getInterfaceDescriptor".equals(name)) {
+                        String low = name.toLowerCase(Locale.US);
+                        if (low.contains("guide") || low.contains("pgs") || low.contains("rvm")
+                                || low.contains("cam") || low.contains("view")
+                                || low.contains("line") || low.contains("handover")) {
+                            reads.add(name + "=" + safeInvoke(pgs, name));
+                        }
+                    }
+                }
+                Collections.sort(sigs);
+                Collections.sort(reads);
+                sb.append("ipgs_methods=").append(joinList(sigs, ", "));
+                if (!reads.isEmpty()) {
+                    sb.append("\nipgs_reads=").append(joinList(reads, ", "));
+                }
+            } else {
+                sb.append("ipgs_methods=unavailable");
+            }
+        } catch (Throwable t) {
+            sb.append("ipgs_methods_err=").append(t.getClass().getSimpleName());
+        }
+
+        try {
+            Class<?> smCls = Class.forName("android.os.ServiceManager");
+            Method listM = smCls.getMethod("listServices");
+            String[] svcs = (String[]) listM.invoke(null);
+            if (svcs != null) {
+                List<String> hits = new ArrayList<String>();
+                for (int i = 0; i < svcs.length; i++) {
+                    String s = svcs[i];
+                    if (s == null) continue;
+                    String low = s.toLowerCase(Locale.US);
+                    if (low.contains("pgs") || low.contains("rvm") || low.contains("cam")
+                            || low.contains("park") || low.contains("avm")
+                            || low.contains("svm") || low.contains("micom")) {
+                        hits.add(s);
+                    }
+                }
+                Collections.sort(hits);
+                if (sb.length() > 0) sb.append('\n');
+                sb.append("services=[").append(joinList(hits, ", ")).append(']');
+            }
+        } catch (Throwable ignored) {
+        }
+        return sb.toString();
+    }
+
+    private static String joinList(List<String> items, String sep) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(sep);
+            sb.append(items.get(i));
+        }
+        return sb.toString();
     }
 
     public static boolean isPgsServiceRegistered() {

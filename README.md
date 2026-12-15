@@ -1,4 +1,4 @@
-# HKG Virtual Around View (`vav-probe` v0.5.18)
+# HKG Virtual Around View (`vav-probe` v0.5.19)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
@@ -11,9 +11,9 @@
 | 페이지 | 내용 |
 |---|---|
 | [설치 · 빌드 · PC 도구](docs/install.md) | HMG-API / NEMESIS USB 설치, PowerShell 빌드, 오프라인 분석 도구 |
-| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 24개 옵션 안내 |
+| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 25개 옵션 안내 |
 | [시뮬레이션 및 실차 검증](docs/simulation.md) | `v0.5.17/v0.5.18` 전·후 비교, `v0.5.12` 튜닝 분석, `v0.5.9` vs `v0.5.10` 실차 비교, BEV 모자이크·캘리브레이션 결과 |
-| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.18` 상세 변경사항 및 실차 성능 지표 |
+| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.19` 상세 변경사항 및 실차 성능 지표 |
 
 ---
 
@@ -29,17 +29,24 @@
 | **좌·우 주차선 정렬 & 폭** | `2.14 m → 1.97 m` 아래로 좁아지며 휘어짐 | **`2.28 m` 직선·평행 유지** 및 `90°` 직각 코너 |
 | **키프레임 덧칠 · 재합성 뭉개짐** | `88`회 중복 덧칠 + 깊이 감쇠로 선명도 저하 | **Quality-Gated Z-Lock `60`회 (`-32% KF`)** + PGS 검은 테두리 차단 |
 | **간헐적 프레임 끊김 · GC** | `intP95 72.7 ms`, `max 254 ms` (`10초마다 4.3MB GC`) | **`v0.5.18` 2단계 녹화 리드백 · 야간 `FS_WEDGE` 절감 · 제로-할당 CSV/HUD · HUD 핑퐁 · `FramePacer` 복구** |
-| **녹화 상태 확인 UI** | 좌상단 HUD 텍스트 `REC \|` 만 표시 | **우상단 점멸 `● 녹화중 MM:SS` 배지 + 종료 시 `저장중... → 저장 완료(MB·초)` 상단 배너** |
+| **녹화 상태 확인 UI** | 좌상단 HUD 텍스트 `REC \|` 만 표시 | **우상단 점멸 `● 녹화중 MM:SS` 배지 + 2단계 배너(`내부 저장 · USB 복사중... → USB 저장 완료 · 분리 가능`)** |
 
 ---
 
-## 최신 버전 하이라이트 (`v0.5.18`)
+## 최신 버전 하이라이트 (`v0.5.19`)
 
-- **실차 간헐적 끊김 · 프레임 드랍 · 야간 Mali 부하 · GC 멈춤 해소 ([VavGlEngine](vav-probe/src/dev/hkgvav/probe/VavGlEngine.java) + [VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [VavVideoRecorder](vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java) + [ProbeSession](vav-probe/src/dev/hkgvav/probe/ProbeSession.java) + [FramePacer](vav-probe/src/dev/hkgvav/probe/FramePacer.java))**:
+- **PGS 주차 가이드선 드롭섀도 차단 & BEV 내부 절단틈 보간 ([VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](tools/cal_studio.py))**:
+  - `FS_FUSE`의 PGS 색 마스크(`isYL` 포화·주황 보정, `isRB` 경계 확장, `ySolid` `2.4x`)와 반투명 어두운 그림자 테두리(`max < 0.36`, 8-tap gapless 검사)를 강화해 Z-Lock 키프레임에 검은·노란 잔상이 영구 각인되지 않도록 차단했습니다.
+  - 모자이크 합성 후 `FS_VAV_BG` 단계에서 `a < 0.22`인 빈 픽셀 중 양쪽 대칭 방향(좌우·상하·대각)에 정상 바닥이 존재하는 **가이드선 내부 잘림 틈**만 선택적으로 보간해 외곽 경계 번짐이나 정상 바닥 프레임 저하 없이 끊긴 주차선·바닥을 자연스럽게 이어 줍니다 (`FS_WEDGE` 8-tap 확장·밝은 샘플 우선 보간 병행).
+- **USB 실제 저장 검증 2단계 배너 & MP4 우선 고속 동기화 (`v0.5.19`, [sync-probe.sh](vav-probe/bin/sync-probe.sh) + [VavVideoRecorder](vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java) + [RecordingPolicy](vav-probe/src/dev/hkgvav/probe/RecordingPolicy.java))**:
+  - 기존에는 내부 저장소(`/data/hmgapi/.../recordings/*.mp4`) 저장 직후 배너가 뜨고 USB 복사·`sync`는 약 7~10초 뒤에 끝나, 배너만 보고 USB를 분리하면 최신 영상이 누락되던 문제를 해결했습니다.
+  - `sync-probe.sh` 폴링 주기를 `5s → 2s`로 단축하고 `recordings/*.mp4` 복사 + `sync`를 `logcat`/`dmesg`/세션 폴더보다 **최우선**으로 처리해 `1~3초` 내 USB 기록을 마친 뒤 `.usb_sync_done` 마커를 기록합니다.
+  - 종료 배너도 **`내부 저장 완료 (용량 · 시간) · USB 복사중...`**(황색) → `sync` 완료 시 **`USB 저장 완료 · 분리 가능 (용량 · 시간)`**(녹색) 2단계로 분리했으며, USB 미연결 상태(`.usb_state=none`)에서는 즉시 `USB 미연결`을 안내합니다.
+- **실차 간헐적 끊김 · 프레임 드랍 · 야간 Mali 부하 · GC 멈춤 해소 (`v0.5.18`, [VavGlEngine](vav-probe/src/dev/hkgvav/probe/VavGlEngine.java) + [VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [VavVideoRecorder](vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java) + [ProbeSession](vav-probe/src/dev/hkgvav/probe/ProbeSession.java) + [FramePacer](vav-probe/src/dev/hkgvav/probe/FramePacer.java))**:
   - **2단계 비동기 녹화 리드백 파이프라인**: USB `.mp4` 녹화 중 `glReadPixels()` 동기 파이프라인 스톨을 피하기 위해 FBO 렌더(`drawEncoderFrameToFbo`)와 픽셀 리드백(`readbackEncoderFbo`)을 분리해 스킵되는 홀수 필드 유휴 시간/다음 프레임 전에 회수합니다.
   - **야간 `FS_WEDGE` OES 텍스처 부하 제거 & HUD 더블 버퍼링**: 매 프레임 실행되는 `FS_WEDGE`의 어두운 픽셀 추가 4-tap 검사 분기를 제거하고(`FS_FUSE` 키프레임 전용 + 임계값 `< 0.20`), HUD 배지는 2장 핑퐁 더블 버퍼(`500 ms` 주기)로 교체해 GPU 동기 대기를 없앴습니다.
   - **제로-할당 CSV & HUD 포매팅 / `FramePacer` 더블 드롭 복구**: `debug_logging` CAN CSV 행 생성과 HUD 문자열 포매팅을 재사용 `StringBuilder`/바이트 버퍼로 전환해 Dalvik `70~150 ms` GC 멈춤을 억제하고, GL 스톨 후(`>= 38 ms`) 홀수 필드가 연쇄 스킵되지 않도록 벽시계 복구를 추가했습니다.
-  - **실시간 녹화 상태 표시 · 종료/저장중/저장완료 배너 ([VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [ReadyBanner](vav-probe/src/dev/hkgvav/probe/ReadyBanner.java) + [VavVideoRecorder](vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java) + [RecordingPolicy](vav-probe/src/dev/hkgvav/probe/RecordingPolicy.java))**: 후진 카메라 좌측 뷰 우상단에 점멸 `녹화중 MM:SS` 필 배지(`REC_STATE_*`)를 표시하며, 후진 해제/종료 시 화면 상단 오버레이로 `녹화 종료 · 저장중...` -> `녹화 저장 완료 (용량 · 시간)` / `미저장` / `실패` 상태를 색상 구분 배너로 안내합니다 (녹화 파일 자체에는 인코딩하지 않음).
+  - **실시간 녹화 상태 표시 · 종료/저장중/USB 검증 배너 ([VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [ReadyBanner](vav-probe/src/dev/hkgvav/probe/ReadyBanner.java) + [VavVideoRecorder](vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java) + [RecordingPolicy](vav-probe/src/dev/hkgvav/probe/RecordingPolicy.java))**: 후진 카메라 좌측 뷰 우상단에 점멸 `녹화중 MM:SS` 필 배지(`REC_STATE_*`)를 표시하며, 후진 해제/종료 시 화면 상단 오버레이로 `녹화 종료 · 저장중...` -> `내부 저장 완료 · USB 복사중...` -> `USB 저장 완료 · 분리 가능 (용량 · 시간)` / `미저장` / `실패` 상태를 색상 구분 배너로 안내합니다 (녹화 파일 자체에는 인코딩하지 않음).
 - **DE22EV 6-제약 광학 재보정 · ABS `1/t` 꼬리 컷 · ES 2.0 Quality-Gated Z-Lock · PGS 검은 테두리 차단 (`v0.5.17`)**:
   - **상단 대각선 기울기 해소**: 6-제약 최적화로 도출한 `DE22EV` 광학 파라미터(`FX=436.21`, `FY=346.20`, `K1=0.1339`, `K2=0.0685`, `PITCH=41.44°`, `CAM_Z=0.960 m`, `CAM_X=-0.760 m`)를 기본 탑재해 원거리 전단 왜곡과 상단 주차선 기울기를 교정했습니다.
   - **정지 직전 ABS `1/t` 꼬리 컷 & 저속 데드존**: 60-tooth ABS 휠센서 타임아웃으로 정지 후 남는 `1/t` 잔여 속도 꼬리(`dt/Δ(1/v) < 0.085 m`) 및 `0.20 km/h` 미만 미세 노이즈를 차단하고 정차 중 키프레임 합성을 중지해 `R ↔ D` 전환 직전 밀림/이중선을 제거했습니다.
@@ -52,7 +59,7 @@
 - **제네시스 G70 (`IKPE2` / `tcc803x`) 정식 CAN · 차량 제원 프로파일 & 런타임 자동 감지 (`v0.5.15`)**:
   - 실차 `hscan_mux` `2,183`패킷 분석으로 확정한 G70 전용 매핑(`0x6E` 4륜 휠속도, `0x53` 조향각 `±446°`, `0x5E` 기어 `P/D/N/R`)과 G70 차체 제원(`wheelbase=2.835 m` 등)을 탑재하고, 부팅 프로파일 선택 및 제로-할당 런타임 자동 전환을 지원합니다.
 - **카메라 피치/요 기본 보정 & 4륜 아커만 조향비 학습 `v2` (`VavCalibration` + `VavMesh` + `OnlineSteerCalibrator`)**:
-  - 동적 피치 트림(`pitch_offset_deg`, 기본 `+2.0°`)과 요 트림 기본값(`yaw_offset_deg`, 기본 `-2.0°`)으로 사다리꼴 왜곡(`2.47 m → 2.50 m`)을 기본 설정에서 해소하고, 4륜 아커만 정확해(`solveAckermannSteerDeg`, `auto_cal.txt` `v=2`)로 실차 `sr=13.27`에 수렴합니다 (`24`개 설정 대시보드 지원).
+  - 동적 피치 트림(`pitch_offset_deg`, 기본 `+2.0°`)과 요 트림 기본값(`yaw_offset_deg`, 기본 `-2.0°`)으로 사다리꼴 왜곡(`2.47 m → 2.50 m`)을 기본 설정에서 해소하고, 4륜 아커만 정확해(`solveAckermannSteerDeg`, `auto_cal.txt` `v=2`)로 실차 `sr=13.27`에 수렴합니다 (`25`개 설정 대시보드 지원).
 - **주행 중 `R ↔ D` 롤링 변속 이중선(고스팅) 완화 & `system_server` 무접촉 핸드오버 (`OdometryTracker` + `VavGlRenderer` + `RearCameraHooks`)**:
   - 변속 불확실 구간/반전 직후 `2`프레임 FBO 퓨징 정지 + depth-only 클리어로 이중선 잔상을 억제하며, `rearcamera` 내 조기 `CameraService` 기동·`500 ms` 핸드오버 폴링·비정상 CAN 자동 동결 경고·`tcc803x` `RearCamera` 리플렉션 호환을 제공합니다.
 - **이전 주요 기반 (`v0.5.10 ~ v0.5.12`)**: `earlycamera` 핸드오버 보호 게이트, Mali-400 `windowSurface` 선행 대기(`drops=0`), `VavDashboard.apk` 내장 대시보드, USB `.mp4` 녹화(`512x192@10fps`, `10/10` 저장 성공).
@@ -98,9 +105,9 @@
 - 4개 세션 모두 직진 시 전/후륜 속도비 `vf/vr = 1.0000`으로 타이어 반경 오차가 `0%`이며, 풀락 선회(`|SAS| >= 400°`)에서 **윤거와 무관한 전/후륜 속도비 `vf/vr`**로 역산한 실제 조향비는 `13.30 / 13.18 / 13.34 / 13.31`(평균 **`13.28 ≈ 13.30`**)입니다.
 - 반면 에폭시 바닥 풀락 선회 시 **후륜 휠속도 차 `(RR-RL)/1.580`**는 회전율을 `4~5%` 작게(`13.60 ~ 13.95`, 유효 윤거 `~1.515m` 효과) 읽어, `auto` 모드가 조향비를 `13.5~13.6`으로 상향 학습했고 `wDiff 70%`(`_10.mp4`) 역시 속도 램프(`1.2~2.5 kph`) 초입 특성상 `45%` 대비 `-0.8°`만 부족회전 방향으로 당겼습니다.
 
-### 대시보드 기본 설정 (`v0.5.18` 반영 완료)
+### 대시보드 기본 설정 (`v0.5.19` 반영 완료)
 
-`v0.5.18`부터 아래 교정값이 **기본값으로 자동 적용**됩니다 (`steer_ratio=auto(v2)`, `yaw_offset_deg=-2.0°`, `pitch_offset_deg=+2.0°`, `wheel_diff_weight=45%`, `preview_size=default`).
+`v0.5.19`부터 아래 교정값이 **기본값으로 자동 적용**됩니다 (`steer_ratio=auto(v2)`, `yaw_offset_deg=-2.0°`, `pitch_offset_deg=+2.0°`, `wheel_diff_weight=45%`, `preview_size=default`).
 
 | 설정 항목 | 기본/권장값 | 이유 |
 |---|---|---|
@@ -113,7 +120,7 @@
 
 ## 빠른 시작 (HMG-API USB 설치)
 
-1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.18-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.18.zip`, `USB:\VAV_PROBE\.keep`).
+1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.19-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.19.zip`, `USB:\VAV_PROBE\.keep`).
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 3. 설치 후 전체 앱 메뉴(또는 ★ 사용자 버튼 설정)에서 **어라운드뷰 설정**을 열어 튜닝할 수 있으며, NEMESIS 설치 및 소스 빌드 방법은 [상세 설치·빌드 가이드](docs/install.md)를 참고하세요.
 

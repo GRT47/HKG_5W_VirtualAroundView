@@ -4,6 +4,21 @@
 
 # 버전별 변경 이력
 
+## v0.5.19 — USB 실제 저장 검증 2단계 배너·MP4 우선 동기화 & PGS 가이드선 잘림·잔상 제거
+
+- **PGS 주차 가이드선 드롭섀도 차단 & BEV 내부 절단틈 보간 ([VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](../tools/cal_studio.py))**:
+  - **PGS·어두운 그림자 유입 차단 (`FS_FUSE` / `FS_WEDGE`)**: `isRB`·`isYL` 경계와 포화 황색 판별(`warmSat`), `ySolid`(`2.4x`) 판정을 정밀화하고, 어두운 드롭섀도 차단 임계값(`< 0.20` → `< 0.36`) 및 무간격 8-tap 검사(`1.55x * uSteps`)를 적용해 Z-Lock 키프레임에 검은/노란 가이드선 찌꺼기가 각인되지 않도록 했습니다 (`FS_WEDGE` 8-tap + `uInpaint` 밝은 바닥 우선 평균 적용).
+  - **BEV 내부 슬릿 보간 (`FS_VAV_BG`)**: 모자이크 FBO(`wSample.a < 0.22`)의 빈 픽셀 중 4-tap 조기 탈출(`nearA >= 0.15`)을 통과한 내부 절단틈에 한해 좌우·상하·대각 대칭 쌍(`a > 0.20`)으로 빈 틈을 이어 붙여, 정상 바닥(`95%+`) 부하 없이 모자이크 외곽·정차 부근 가이드선 잘림을 메웁니다.
+  - **순정 가이드라인 원천 OFF 시험 토글 (`hide_pgs_test`, 기본 `false`, [SystemInspector.java](../vav-probe/src/dev/hkgvav/probe/SystemInspector.java) + [RearCameraHooks.java](../vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java) + [DashboardModel.java](../vav-probe/app/java/dev/hkgvav/dashboard/DashboardModel.java))**: 대시보드 `진단 · 고급`에서 활성화하면 후진 진입 시 `IPgsService` 전체 메서드·서비스 목록을 `probe_boot.log`/`probe_report.txt`에 덤프하고 `requestGuideLineState(1)` 원천 OFF를 시험 요청하며, 후진 종료 시 원래 상태로 자동 복구합니다.
+- **MP4 우선 고속 USB 동기화 & post-`sync` 완료 마커 ([sync-probe.sh](../vav-probe/bin/sync-probe.sh))**:
+  - 폴링 주기를 `5s → 2s`(스테일 가드 `60 * 2s = 120s`)로 단축하고, USB 연결 상태(`.usb_state` = `ready` / `none`)를 상태 변경 시에만 원자적으로 기록해 불필요한 플래시 쓰기 없이 USB 유무를 즉시 판별합니다.
+  - USB가 연결되면 느린 `session-*`(`logcat`/`dmesg`/`copy_tree`) 덤프보다 **`recordings/*.mp4` 복사 + `sync`를 먼저 수행**해 `1~3초` 내 USB 플러시를 끝낸 뒤 `.usb_sync_done` 마커를 기록하며, `DID_SESSION=1`일 때 루프 끝에서 한 번 더 `sync_recordings`를 호출해 `.part -> .mp4` 전환 레이스를 방지합니다.
+- **2단계 USB 검증 녹화 배너 & 배지 ([RecordingPolicy.java](../vav-probe/src/dev/hkgvav/probe/RecordingPolicy.java) + [VavVideoRecorder.java](../vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java) + [VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [RearCameraHooks.java](../vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java) + [ProbeSession.java](../vav-probe/src/dev/hkgvav/probe/ProbeSession.java))**:
+  - 내부 `.mp4` 저장 직후에는 황색 배너 `내부 저장 완료 (용량 · 시간) · USB 복사중...`(`REC_STATE_SAVED`)을 띄우고, 백그라운드 워처(`vav-usb-sync-watch`)가 `.usb_sync_done`에 해당 파일명이 기록됨을 확인한 뒤에야 녹색 배너 **`USB 저장 완료 · 분리 가능 (용량 · 시간)`**(`REC_STATE_USB_SAVED`)으로 전환해 조기 USB 분리로 인한 영상 누락을 방지합니다.
+  - USB가 연결되지 않은 상태(`.usb_state=none`)에서는 대기 없이 `내부 저장 완료 (...) · USB 미연결`을 표시하며, 재후진 진입 시 세대 카운터(`USB_WATCH_GEN`)로 이전 감시 스레드를 즉시 취소합니다.
+
+---
+
 ## v0.5.18 — 간헐적 끊김·야간 부하·GC 멈춤 개선 & 실시간 녹화 상태(`녹화중`·`저장중`·`저장 완료`) 표시
 
 - **2단계 비동기 녹화 FBO/리드백 파이프라인 ([VavGlEngine.java](../vav-probe/src/dev/hkgvav/probe/VavGlEngine.java) + [VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [VavVideoRecorder.java](../vav-probe/src/dev/hkgvav/probe/VavVideoRecorder.java))**:

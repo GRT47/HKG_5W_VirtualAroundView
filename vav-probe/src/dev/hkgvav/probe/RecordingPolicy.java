@@ -56,6 +56,10 @@ public final class RecordingPolicy {
     public static final int REC_STATE_SAVED = 3;
     public static final int REC_STATE_DISCARDED = 4;
     public static final int REC_STATE_FAILED = 5;
+    public static final int REC_STATE_USB_SAVED = 6;
+
+    public static final String USB_SYNC_DONE_FILE = ".usb_sync_done";
+    public static final String USB_STATE_FILE = ".usb_state";
 
     private static final AtomicInteger CLIP_SEQ = new AtomicInteger(0);
 
@@ -254,6 +258,43 @@ public final class RecordingPolicy {
         return String.format(Locale.US, "%.1fMB", bytes / (1024.0 * 1024.0));
     }
 
+    public static boolean isClipListedInSyncMarker(String markerText, String clipFileName) {
+        if (markerText == null || markerText.length() == 0
+                || clipFileName == null || clipFileName.length() == 0) {
+            return false;
+        }
+        int len = markerText.length();
+        int i = 0;
+        while (i < len) {
+            while (i < len && Character.isWhitespace(markerText.charAt(i))) {
+                i++;
+            }
+            int start = i;
+            while (i < len && !Character.isWhitespace(markerText.charAt(i))) {
+                i++;
+            }
+            if (i > start && markerText.regionMatches(start, clipFileName, 0, clipFileName.length())
+                    && (i - start) == clipFileName.length()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isUsbMarkedAbsent(String usbStateText) {
+        return usbStateText != null && "none".equals(usbStateText.trim());
+    }
+
+    private static String formatClipMeta(long bytes, long elapsedMs) {
+        long sec = Math.max(0L, elapsedMs / 1000L);
+        if (bytes > 0L && sec > 0L) {
+            return " (" + formatSizeMb(bytes) + " · " + sec + "초)";
+        } else if (bytes > 0L) {
+            return " (" + formatSizeMb(bytes) + ")";
+        }
+        return "";
+    }
+
     public static String formatBadgeText(int state, long elapsedMs) {
         switch (state) {
             case REC_STATE_RECORDING:
@@ -261,7 +302,9 @@ public final class RecordingPolicy {
             case REC_STATE_SAVING:
                 return "녹화 종료 · 저장중...";
             case REC_STATE_SAVED:
-                return "저장 완료";
+                return "내부 저장 · USB 복사중";
+            case REC_STATE_USB_SAVED:
+                return "USB 저장 완료";
             case REC_STATE_DISCARDED:
                 return "녹화 종료 (미저장)";
             case REC_STATE_FAILED:
@@ -278,14 +321,12 @@ public final class RecordingPolicy {
             case REC_STATE_SAVING:
                 return "녹화 종료 · 저장중...";
             case REC_STATE_SAVED: {
-                String prefix = partial ? "녹화 부분 저장 완료" : "녹화 저장 완료";
-                long sec = Math.max(0L, elapsedMs / 1000L);
-                if (bytes > 0L && sec > 0L) {
-                    return prefix + " (" + formatSizeMb(bytes) + " · " + sec + "초)";
-                } else if (bytes > 0L) {
-                    return prefix + " (" + formatSizeMb(bytes) + ")";
-                }
-                return prefix;
+                String prefix = partial ? "내부 부분 저장" : "내부 저장 완료";
+                return prefix + formatClipMeta(bytes, elapsedMs) + " · USB 복사중...";
+            }
+            case REC_STATE_USB_SAVED: {
+                String prefix = partial ? "USB 부분 저장 완료 · 분리 가능" : "USB 저장 완료 · 분리 가능";
+                return prefix + formatClipMeta(bytes, elapsedMs);
             }
             case REC_STATE_DISCARDED:
                 return "녹화 종료 (짧은 구간 미저장)";
@@ -294,5 +335,14 @@ public final class RecordingPolicy {
             default:
                 return "";
         }
+    }
+
+    public static String formatInternalOnlyBannerText(long bytes, long elapsedMs, boolean partial) {
+        String prefix = partial ? "내부 부분 저장" : "내부 저장 완료";
+        return prefix + formatClipMeta(bytes, elapsedMs) + " · USB 미연결";
+    }
+
+    public static String formatUsbPendingTimeoutBannerText() {
+        return "내부 저장 유지 · USB 연결 시 자동 복사";
     }
 }

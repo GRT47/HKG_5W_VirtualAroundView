@@ -190,6 +190,12 @@
       "title": "Test only: force stock camera fallback 1.0s after reverse entry"
     },
     {
+      "key": "hide_pgs_test",
+      "type": "toggle",
+      "default": false,
+      "title": "Test only: request IPgsService PGS guide lines OFF during reverse & dump PGS API"
+    },
+    {
       "key": "target_fps",
       "type": "choice",
       "default": "10",

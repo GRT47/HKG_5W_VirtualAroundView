@@ -1396,19 +1396,37 @@ public final class HostTests {
 
         check("녹화중 01:23".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_RECORDING, 83_000L)), "badge recording");
         check("녹화 종료 · 저장중...".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_SAVING, 0L)), "badge saving");
-        check("저장 완료".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_SAVED, 0L)), "badge saved");
+        check("내부 저장 · USB 복사중".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_SAVED, 0L)), "badge saved internal");
+        check("USB 저장 완료".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_USB_SAVED, 0L)), "badge usb saved");
         check("녹화 종료 (미저장)".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_DISCARDED, 0L)), "badge discarded");
         check("녹화 저장 실패".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_FAILED, 0L)), "badge failed");
         check("".equals(RecordingPolicy.formatBadgeText(RecordingPolicy.REC_STATE_IDLE, 0L)), "badge idle");
 
         check("녹화 시작".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_RECORDING, 0L, 0L, false)), "banner recording");
         check("녹화 종료 · 저장중...".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVING, 0L, 0L, false)), "banner saving");
-        check("녹화 저장 완료 (1.8MB · 29초)".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, 1_887_437L, 29_400L, false)), "banner saved full");
-        check("녹화 부분 저장 완료 (568KB)".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, 568L * 1024L, 0L, true)), "banner saved partial bytes-only");
-        check("녹화 저장 완료".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, 0L, 0L, false)), "banner saved no-meta");
+        check("내부 저장 완료 (1.8MB · 29초) · USB 복사중...".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, 1_887_437L, 29_400L, false)), "banner internal saved full");
+        check("내부 부분 저장 (568KB) · USB 복사중...".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, 568L * 1024L, 0L, true)), "banner internal saved partial bytes-only");
+        check("내부 저장 완료 · USB 복사중...".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_SAVED, 0L, 0L, false)), "banner internal saved no-meta");
+        check("USB 저장 완료 · 분리 가능 (1.8MB · 29초)".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_USB_SAVED, 1_887_437L, 29_400L, false)), "banner usb saved full");
+        check("USB 부분 저장 완료 · 분리 가능 (568KB)".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_USB_SAVED, 568L * 1024L, 0L, true)), "banner usb saved partial bytes-only");
+        check("USB 저장 완료 · 분리 가능".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_USB_SAVED, 0L, 0L, false)), "banner usb saved no-meta");
+        check("내부 저장 완료 (1.8MB · 29초) · USB 미연결".equals(RecordingPolicy.formatInternalOnlyBannerText(1_887_437L, 29_400L, false)), "banner internal only full");
+        check("내부 부분 저장 (568KB) · USB 미연결".equals(RecordingPolicy.formatInternalOnlyBannerText(568L * 1024L, 0L, true)), "banner internal only partial");
+        check("내부 저장 유지 · USB 연결 시 자동 복사".equals(RecordingPolicy.formatUsbPendingTimeoutBannerText()), "banner usb pending timeout");
         check("녹화 종료 (짧은 구간 미저장)".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_DISCARDED, 0L, 0L, false)), "banner discarded");
         check("녹화 종료 · 저장 실패".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_FAILED, 0L, 0L, false)), "banner failed");
         check("".equals(RecordingPolicy.formatBannerText(RecordingPolicy.REC_STATE_IDLE, 0L, 0L, false)), "banner idle");
+
+        check(RecordingPolicy.isClipListedInSyncMarker("vav_a.mp4", "vav_a.mp4"), "sync marker exact match");
+        check(RecordingPolicy.isClipListedInSyncMarker("vav_a.mp4 vav_b.mp4\n", "vav_b.mp4"), "sync marker multi-file match");
+        check(!RecordingPolicy.isClipListedInSyncMarker("vav_a.mp4.part", "vav_a.mp4"), "sync marker rejects prefix mismatch");
+        check(!RecordingPolicy.isClipListedInSyncMarker("", "vav_a.mp4"), "sync marker empty");
+        check(!RecordingPolicy.isClipListedInSyncMarker(null, "vav_a.mp4"), "sync marker null marker");
+        check(!RecordingPolicy.isClipListedInSyncMarker("vav_a.mp4", null), "sync marker null target");
+        check(RecordingPolicy.isUsbMarkedAbsent("none\n"), "usb absent none");
+        check(!RecordingPolicy.isUsbMarkedAbsent("ready\n"), "usb ready not absent");
+        check(!RecordingPolicy.isUsbMarkedAbsent(""), "usb state empty not absent");
+        check(!RecordingPolicy.isUsbMarkedAbsent(null), "usb state null not absent");
 
         System.out.println("HostTests: RecordingPolicy + retention OK");
     }
@@ -1427,10 +1445,10 @@ public final class HostTests {
 
     private static void testDashboardModelParity() throws Exception {
         List<DashboardModel.SettingSpec> specs = DashboardModel.ALL_SPECS;
-        check(specs.size() == 24, "DashboardModel exposes all 24 settings: " + specs.size());
+        check(specs.size() == 25, "DashboardModel exposes all 25 settings: " + specs.size());
 
         Map<String, Object> defs = DashboardModel.defaultsMap();
-        check(defs.size() == 24, "defaultsMap size == 24");
+        check(defs.size() == 25, "defaultsMap size == 25");
 
         File settingsFile = new File("vav-probe", "settings.json");
         check(settingsFile.isFile(), "vav-probe/settings.json exists on host");
@@ -1489,13 +1507,17 @@ public final class HostTests {
         DashboardModel.SettingSpec pSz = DashboardModel.findByKey("preview_size");
         check(pSz != null && "default".equals(pSz.defaultStr), "preview_size defaults to default");
 
+        DashboardModel.SettingSpec hidePgs = DashboardModel.findByKey("hide_pgs_test");
+        check(hidePgs != null && hidePgs.kind == DashboardModel.KIND_TOGGLE && !hidePgs.defaultBool,
+                "hide_pgs_test toggle defaults to false");
+
         // Verify auto_cal parser (v=2)
         String parsed = DashboardModel.parseAutoCalSummary(
                 "v=2\nsteer_ratio=13.2860\nratio_samples=87\nsas_offset_deg=-0.7200\noffset_samples=2979\n");
         check(parsed.contains("13.29") && parsed.contains("87") && parsed.contains("-0.72"),
                 "parseAutoCalSummary: " + parsed);
         check(DashboardModel.parseAutoCalSummary(null).contains("없음"), "null auto_cal summary");
-        System.out.println("HostTests: DashboardModel parity (24/24 settings) OK");
+        System.out.println("HostTests: DashboardModel parity (25/25 settings) OK");
     }
 
     private static void testCanIncompatibilityGuard() {
