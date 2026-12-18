@@ -5,12 +5,15 @@ import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import dev.hkgvav.dashboard.DashboardModel;
 
 /**
@@ -206,6 +209,7 @@ public final class HostTests {
         testVehicleProfileAndIkpe2CanDecoding();
         testCalibrationOverride();
         testDashboardModelParity();
+        testGlslShaderSanity();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
 
@@ -1445,10 +1449,10 @@ public final class HostTests {
 
     private static void testDashboardModelParity() throws Exception {
         List<DashboardModel.SettingSpec> specs = DashboardModel.ALL_SPECS;
-        check(specs.size() == 25, "DashboardModel exposes all 25 settings: " + specs.size());
+        check(specs.size() == 24, "DashboardModel exposes all 24 settings: " + specs.size());
 
         Map<String, Object> defs = DashboardModel.defaultsMap();
-        check(defs.size() == 25, "defaultsMap size == 25");
+        check(defs.size() == 24, "defaultsMap size == 24");
 
         File settingsFile = new File("vav-probe", "settings.json");
         check(settingsFile.isFile(), "vav-probe/settings.json exists on host");
@@ -1507,9 +1511,7 @@ public final class HostTests {
         DashboardModel.SettingSpec pSz = DashboardModel.findByKey("preview_size");
         check(pSz != null && "default".equals(pSz.defaultStr), "preview_size defaults to default");
 
-        DashboardModel.SettingSpec hidePgs = DashboardModel.findByKey("hide_pgs_test");
-        check(hidePgs != null && hidePgs.kind == DashboardModel.KIND_TOGGLE && !hidePgs.defaultBool,
-                "hide_pgs_test toggle defaults to false");
+        check(DashboardModel.findByKey("hide_pgs_test") == null, "hide_pgs_test removed");
 
         // Verify auto_cal parser (v=2)
         String parsed = DashboardModel.parseAutoCalSummary(
@@ -1517,7 +1519,7 @@ public final class HostTests {
         check(parsed.contains("13.29") && parsed.contains("87") && parsed.contains("-0.72"),
                 "parseAutoCalSummary: " + parsed);
         check(DashboardModel.parseAutoCalSummary(null).contains("없음"), "null auto_cal summary");
-        System.out.println("HostTests: DashboardModel parity (25/25 settings) OK");
+        System.out.println("HostTests: DashboardModel parity (24/24 settings) OK");
     }
 
     private static void testCanIncompatibilityGuard() {
@@ -1906,5 +1908,88 @@ public final class HostTests {
             prevDist = pg.cumDistM;
         }
         System.out.println("HostTests: OdometryAbsTailCut OK");
+    }
+
+    private static void testGlslShaderSanity() throws Exception {
+        File rendererFile = new File("vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java");
+        check(rendererFile.isFile(), "VavGlRenderer.java exists for GLSL sanity check");
+        byte[] bytes = new byte[(int) rendererFile.length()];
+        FileInputStream fis = new FileInputStream(rendererFile);
+        try {
+            int off = 0;
+            while (off < bytes.length) {
+                int r = fis.read(bytes, off, bytes.length - off);
+                if (r < 0) break;
+                off += r;
+            }
+        } finally {
+            fis.close();
+        }
+        String src = new String(bytes, "UTF-8");
+
+        Pattern shaderPat = Pattern.compile(
+                "private\\s+static\\s+final\\s+String\\s+((?:VS|FS)_[A-Z0-9_]+)\\s*=\\s*(.*?)\\n\\s*\\+\\s*\"\\}\\s*\\\\n\";",
+                Pattern.DOTALL);
+        Pattern litPat = Pattern.compile("\"((?:\\\\.|[^\"\\\\])*)\"");
+        Pattern declPat = Pattern.compile(
+                "^(?:const\\s+)?(?:bool|int|float|vec2|vec3|vec4|mat4)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
+
+        Matcher m = shaderPat.matcher(src);
+        int shaderCount = 0;
+        while (m.find()) {
+            String name = m.group(1);
+            String rawBlock = m.group(0);
+            StringBuilder glsl = new StringBuilder();
+            Matcher lm = litPat.matcher(rawBlock);
+            while (lm.find()) {
+                glsl.append(lm.group(1).replace("\\n", "\n").replace("\\\"", "\""));
+            }
+            String code = glsl.toString();
+            check(code.contains("void main("), name + " has void main()");
+            if (name.startsWith("VS_")) {
+                check(code.contains("gl_Position"), name + " writes gl_Position");
+            } else {
+                check(code.contains("gl_FragColor"), name + " writes gl_FragColor");
+            }
+
+            List<Set<String>> scopes = new ArrayList<Set<String>>();
+            scopes.add(new HashSet<String>());
+            String[] lines = code.split("\\n");
+            for (int li = 0; li < lines.length; li++) {
+                String trimmed = lines[li].trim();
+                int slComment = trimmed.indexOf("//");
+                if (slComment >= 0) {
+                    trimmed = trimmed.substring(0, slComment).trim();
+                }
+                if (trimmed.length() == 0 || trimmed.startsWith("#")) {
+                    continue;
+                }
+                int eqIdx = trimmed.indexOf('=');
+                String head = (eqIdx >= 0) ? trimmed.substring(0, eqIdx) : trimmed;
+                if (head.indexOf('(') < 0) {
+                    Matcher dm = declPat.matcher(trimmed);
+                    if (dm.find()) {
+                        String var = dm.group(1);
+                        Set<String> curScope = scopes.get(scopes.size() - 1);
+                        check(!curScope.contains(var),
+                                name + " redeclared symbol '" + var + "' at line " + (li + 1));
+                        curScope.add(var);
+                    }
+                }
+                for (int ci = 0; ci < trimmed.length(); ci++) {
+                    char c = trimmed.charAt(ci);
+                    if (c == '{') {
+                        scopes.add(new HashSet<String>());
+                    } else if (c == '}') {
+                        check(scopes.size() > 1, name + " unmatched closing brace at line " + (li + 1));
+                        scopes.remove(scopes.size() - 1);
+                    }
+                }
+            }
+            check(scopes.size() == 1, name + " balanced braces (remaining=" + (scopes.size() - 1) + ")");
+            shaderCount++;
+        }
+        check(shaderCount >= 12, "verified all GLSL shaders in VavGlRenderer: " + shaderCount);
+        System.out.println("HostTests: GLSL shader sanity (" + shaderCount + " shaders) OK");
     }
 }

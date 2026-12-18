@@ -4,6 +4,20 @@
 
 # 버전별 변경 이력
 
+## v0.5.20 — `VAVBG_FS` 셰이더 변수 중복(`sD2`) 핫픽스 & 호스트 GLSL 정적 검증 추가
+
+- **Mali-400 `VAVBG_FS` 컴파일 오류 수정 ([VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](../tools/cal_studio.py))**:
+  - `v0.5.19`의 `FS_VAV_BG` 2링 대각 보간 블록에서 이미 선언된 하단 샘플 `sD2`와 이름이 겹쳐 `Shader compile failed (VAVBG_FS): S0024: Symbol 'sD2' redeclared`가 발생해 안전 폴백(순정 후방 화면만 출력)으로 전환되던 문제를 `sP1`/`sQ1`/`sP2`/`sQ2`로 변경해 수정했습니다 (`FS_REPLAY_BG` 동일 반영).
+- **호스트 단위 테스트 GLSL 셰이더 정적 검증 추가 ([HostTests.java](../tests/dev/hkgvav/probe/HostTests.java))**:
+  - `testGlslShaderSanity()`를 추가해 빌드 시마다 `VavGlRenderer`의 모든 `VS_*`/`FS_*` 셰이더에서 동일 스코프 내 지역 변수 중복 선언, 중괄호 균형, 진입점(`void main`)을 자동 검증합니다.
+- **실차 `v0.5.19` 텔레메트리 검증 요약 (`DE22EV` `probe_boot.log` · `probe_report.txt`)**:
+  - **2단계 USB 동기화 확인**: `vav_rec saved` 이후 `waitMs=2473 ms`(약 `2.5초`) 내 `usb_synced` 완료 확인 (`v0.5.15~18` `~7~10s` 대비 단축).
+  - **`IPgsService` 전수 덤프(`DE22EV`) 확정**: `CameraType = 0: CVBS direct`, `RvmGuideLineState = 0x00 : Not used`, `getRvmGuideLineState=0`, `isSupportDynamicGuideLine=false`로 확인되어 `requestGuideLineState(1)` 이후에도 `after=0`을 반환하므로, 니로 EV (`DE22EV`)에서는 셰이더 기반 마스킹·내부 절단틈 보간(`FS_VAV_BG`)이 정식 경로임을 최종 확정했습니다.
+- **임시 `hide_pgs_test` 테스트 옵션 완전 제거 ([settings.json](../vav-probe/settings.json) + [DashboardModel.java](../vav-probe/app/java/dev/hkgvav/dashboard/DashboardModel.java) + [RearCameraHooks.java](../vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java) + [SystemInspector.java](../vav-probe/src/dev/hkgvav/probe/SystemInspector.java) + [ProbeSession.java](../vav-probe/src/dev/hkgvav/probe/ProbeSession.java))**:
+  - 실차 검증이 끝난 임시 `순정 가이드라인 원천 OFF 테스트` 토글과 `IPgsService` 덤프/요청 헬퍼(`queryRvmGuideLineState`, `requestRvmGuideLineState`, `dumpPgsApiSummary`)를 완전히 제거했습니다 (대시보드 `24`개 설정으로 복귀).
+
+---
+
 ## v0.5.19 — USB 실제 저장 검증 2단계 배너·MP4 우선 동기화 & PGS 가이드선 잘림·잔상 제거
 
 - **PGS 주차 가이드선 드롭섀도 차단 & BEV 내부 절단틈 보간 ([VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](../tools/cal_studio.py))**:

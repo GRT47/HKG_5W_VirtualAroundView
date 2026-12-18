@@ -93,9 +93,6 @@ public final class RearCameraHooks {
     private static volatile boolean earlyStartedAtOpen;
     private static volatile boolean openBypassedStock;
     private static volatile boolean preOpenedByGearR;
-    private static volatile boolean pgsTestApplied = false;
-    private static volatile int pgsStateBefore = -1;
-    private static volatile boolean pgsApiDumpedOnce = false;
     private static volatile boolean stockAdopted;
     private static volatile boolean coldPrewarmAttempted;
     private static volatile boolean cmControlDisabled;
@@ -142,7 +139,7 @@ public final class RearCameraHooks {
         activeProfile = detectedProfile;
         BG_CAL_SIGNALS.setProfile(detectedProfile);
         AUTO_CAL.setVehicleProfile(detectedProfile);
-        logBoot("RearCameraHooks.install v0.5.19 in " + app.packageName + " (" + app.processName
+        logBoot("RearCameraHooks.install v0.5.20 in " + app.packageName + " (" + app.processName
                 + ") profile=" + detectedProfile.id
                 + " up=" + SystemClock.uptimeMillis()
                 + " boot=" + SystemInspector.getProp("sys.boot_completed")
@@ -1038,7 +1035,6 @@ public final class RearCameraHooks {
         sess.addEvent("trigger=gear_r_preopen bypass=true");
         activeSession = sess;
         activeCamera = cachedRc;
-        maybeApplyHidePgsTest(ctx, sess, cfg);
 
         SplitScreenGuard.onVavStart(ctx, sess);
         final VavLiveGlBridge vb = new VavLiveGlBridge();
@@ -1141,7 +1137,6 @@ public final class RearCameraHooks {
         sess.addEvent("trigger=" + trigger + " bypass=" + !releaseStockCam);
         activeSession = sess;
         activeCamera = rc;
-        maybeApplyHidePgsTest(ctx, sess, cfg);
 
         if (releaseStockCam) {
             IN_INTERNAL.set(Boolean.TRUE);
@@ -1216,7 +1211,6 @@ public final class RearCameraHooks {
         }
         sess.addEvent("trigger=" + trigger + " idOpened=" + id1OpenedId);
         activeSession = sess;
-        maybeApplyHidePgsTest(ctx, sess, cfg);
 
         if ("telemetry_only".equals(cfg.captureMode)) {
             sess.setActiveCallbackKind("telemetry_only");
@@ -1505,7 +1499,6 @@ public final class RearCameraHooks {
         }
         if (!keepPendingIdOpen) {
             setCameraActiveFlag(false);
-            maybeRestoreHidePgsTest(loadedApp != null ? loadedApp.context : null);
         }
         if (AUTO_CAL.isDirty()) {
             lastAutoCalSaveMs = SystemClock.uptimeMillis();
@@ -1587,7 +1580,6 @@ public final class RearCameraHooks {
         cfg.showReadyNotice = mod.settingBoolean("show_ready_notice", true);
         cfg.debugLogging = mod.settingBoolean("debug_logging", false);
         cfg.forceFallbackTest = mod.settingBoolean("force_fallback_test", false);
-        cfg.hidePgsTest = mod.settingBoolean("hide_pgs_test", false);
         cfg.targetFps = parseIntSafe(mod.settingString("target_fps", "10"), 10);
         cfg.maxDurationSec = parseIntSafe(mod.settingString("max_duration_sec", "90"), 90);
         cfg.maxSessionMb = parseIntSafe(mod.settingString("max_session_mb", "40"), 40);
@@ -1595,66 +1587,6 @@ public final class RearCameraHooks {
         cfg.enableHscan = mod.settingBoolean("enable_hscan", true);
         BootLogger.setFileLoggingEnabled(cfg.debugLogging || !DEFAULT_CAPTURE_MODE.equals(cfg.captureMode));
         return cfg;
-    }
-
-    private static void maybeApplyHidePgsTest(
-            final Context ctx,
-            final ProbeSession sess,
-            final ProbeSession.Config cfg) {
-        if (cfg == null || !cfg.hidePgsTest) {
-            return;
-        }
-        FLAG_EXECUTOR.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    if (!pgsApiDumpedOnce) {
-                        pgsApiDumpedOnce = true;
-                        String summary = SystemInspector.dumpPgsApiSummary(ctx);
-                        BootLogger.logAlways("pgs_api_dump:\n" + summary);
-                    }
-                    int before = SystemInspector.queryRvmGuideLineState(ctx);
-                    pgsStateBefore = before;
-                    pgsTestApplied = true;
-                    String res = SystemInspector.requestRvmGuideLineState(ctx, 1);
-                    try {
-                        Thread.sleep(150L);
-                    } catch (InterruptedException ignored) {
-                    }
-                    int after = SystemInspector.queryRvmGuideLineState(ctx);
-                    String msg = "pgs_test_off before=" + before + " req(1)=" + res + " after=" + after;
-                    BootLogger.logAlways(msg);
-                    if (sess != null) {
-                        sess.addEvent(msg);
-                    }
-                } catch (Throwable t) {
-                    BootLogger.logAlways("pgs_test_off err: " + t);
-                }
-            }
-        });
-    }
-
-    private static void maybeRestoreHidePgsTest(final Context ctx) {
-        if (!pgsTestApplied) {
-            return;
-        }
-        pgsTestApplied = false;
-        final int prev = pgsStateBefore;
-        pgsStateBefore = -1;
-        final int restoreTarget = (prev == 1 || prev == 2) ? prev : 2;
-        FLAG_EXECUTOR.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    String res = SystemInspector.requestRvmGuideLineState(ctx, restoreTarget);
-                    int after = SystemInspector.queryRvmGuideLineState(ctx);
-                    BootLogger.logAlways("pgs_test_restore prev=" + prev
-                            + " req(" + restoreTarget + ")=" + res + " after=" + after);
-                } catch (Throwable t) {
-                    BootLogger.logAlways("pgs_test_restore err: " + t);
-                }
-            }
-        });
     }
 
     private static void setCameraActiveFlag(final boolean active) {

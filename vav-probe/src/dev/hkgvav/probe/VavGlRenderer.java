@@ -263,18 +263,18 @@ public final class VavGlRenderer {
             + "          fillW += wt;\n"
             + "        }\n"
             + "        float d2 = 13.5 / 1024.0;\n"
-            + "        vec4 sC1 = texture2D(sWorld, vWorldUv - vec2(d2, d2));\n"
-            + "        vec4 sD1 = texture2D(sWorld, vWorldUv + vec2(d2, d2));\n"
-            + "        if (sC1.a > 0.20 && sD1.a > 0.20) {\n"
-            + "          float wt = min(sC1.a, sD1.a);\n"
-            + "          fillC += 0.5 * (clamp(sC1.rgb / sC1.a, 0.0, 1.0) + clamp(sD1.rgb / sD1.a, 0.0, 1.0)) * wt;\n"
+            + "        vec4 sP1 = texture2D(sWorld, vWorldUv - vec2(d2, d2));\n"
+            + "        vec4 sQ1 = texture2D(sWorld, vWorldUv + vec2(d2, d2));\n"
+            + "        if (sP1.a > 0.20 && sQ1.a > 0.20) {\n"
+            + "          float wt = min(sP1.a, sQ1.a);\n"
+            + "          fillC += 0.5 * (clamp(sP1.rgb / sP1.a, 0.0, 1.0) + clamp(sQ1.rgb / sQ1.a, 0.0, 1.0)) * wt;\n"
             + "          fillW += wt;\n"
             + "        }\n"
-            + "        vec4 sC2 = texture2D(sWorld, vWorldUv - vec2(d2, -d2));\n"
-            + "        vec4 sD2 = texture2D(sWorld, vWorldUv + vec2(d2, -d2));\n"
-            + "        if (sC2.a > 0.20 && sD2.a > 0.20) {\n"
-            + "          float wt = min(sC2.a, sD2.a);\n"
-            + "          fillC += 0.5 * (clamp(sC2.rgb / sC2.a, 0.0, 1.0) + clamp(sD2.rgb / sD2.a, 0.0, 1.0)) * wt;\n"
+            + "        vec4 sP2 = texture2D(sWorld, vWorldUv - vec2(d2, -d2));\n"
+            + "        vec4 sQ2 = texture2D(sWorld, vWorldUv + vec2(d2, -d2));\n"
+            + "        if (sP2.a > 0.20 && sQ2.a > 0.20) {\n"
+            + "          float wt = min(sP2.a, sQ2.a);\n"
+            + "          fillC += 0.5 * (clamp(sP2.rgb / sP2.a, 0.0, 1.0) + clamp(sQ2.rgb / sQ2.a, 0.0, 1.0)) * wt;\n"
             + "          fillW += wt;\n"
             + "        }\n"
             + "      }\n"
@@ -1927,7 +1927,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.19";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.20";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

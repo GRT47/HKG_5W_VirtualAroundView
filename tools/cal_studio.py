@@ -3240,18 +3240,18 @@ void main() {
           fillW += wt;
         }
         float d2 = 13.5 / 1024.0;
-        vec4 sC1 = texture(sWorld, vWorldUv - vec2(d2, d2));
-        vec4 sD1 = texture(sWorld, vWorldUv + vec2(d2, d2));
-        if (sC1.a > 0.20 && sD1.a > 0.20) {
-          float wt = min(sC1.a, sD1.a);
-          fillC += 0.5 * (clamp(sC1.rgb / sC1.a, 0.0, 1.0) + clamp(sD1.rgb / sD1.a, 0.0, 1.0)) * wt;
+        vec4 sP1 = texture(sWorld, vWorldUv - vec2(d2, d2));
+        vec4 sQ1 = texture(sWorld, vWorldUv + vec2(d2, d2));
+        if (sP1.a > 0.20 && sQ1.a > 0.20) {
+          float wt = min(sP1.a, sQ1.a);
+          fillC += 0.5 * (clamp(sP1.rgb / sP1.a, 0.0, 1.0) + clamp(sQ1.rgb / sQ1.a, 0.0, 1.0)) * wt;
           fillW += wt;
         }
-        vec4 sC2 = texture(sWorld, vWorldUv - vec2(d2, -d2));
-        vec4 sD2 = texture(sWorld, vWorldUv + vec2(d2, -d2));
-        if (sC2.a > 0.20 && sD2.a > 0.20) {
-          float wt = min(sC2.a, sD2.a);
-          fillC += 0.5 * (clamp(sC2.rgb / sC2.a, 0.0, 1.0) + clamp(sD2.rgb / sD2.a, 0.0, 1.0)) * wt;
+        vec4 sP2 = texture(sWorld, vWorldUv - vec2(d2, -d2));
+        vec4 sQ2 = texture(sWorld, vWorldUv + vec2(d2, -d2));
+        if (sP2.a > 0.20 && sQ2.a > 0.20) {
+          float wt = min(sP2.a, sQ2.a);
+          fillC += 0.5 * (clamp(sP2.rgb / sP2.a, 0.0, 1.0) + clamp(sQ2.rgb / sQ2.a, 0.0, 1.0)) * wt;
           fillW += wt;
         }
       }
