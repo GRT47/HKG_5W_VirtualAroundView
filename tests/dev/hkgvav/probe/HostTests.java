@@ -209,6 +209,7 @@ public final class HostTests {
         testVehicleProfileAndIkpe2CanDecoding();
         testCalibrationOverride();
         testDashboardModelParity();
+        testMultiProfileAutoDetectAndCanLearner();
         testGlslShaderSanity();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
@@ -1449,10 +1450,10 @@ public final class HostTests {
 
     private static void testDashboardModelParity() throws Exception {
         List<DashboardModel.SettingSpec> specs = DashboardModel.ALL_SPECS;
-        check(specs.size() == 24, "DashboardModel exposes all 24 settings: " + specs.size());
+        check(specs.size() == 26, "DashboardModel exposes all 26 settings: " + specs.size());
 
         Map<String, Object> defs = DashboardModel.defaultsMap();
-        check(defs.size() == 24, "defaultsMap size == 24");
+        check(defs.size() == 26, "defaultsMap size == 26");
 
         File settingsFile = new File("vav-probe", "settings.json");
         check(settingsFile.isFile(), "vav-probe/settings.json exists on host");
@@ -1511,6 +1512,27 @@ public final class HostTests {
         DashboardModel.SettingSpec pSz = DashboardModel.findByKey("preview_size");
         check(pSz != null && "default".equals(pSz.defaultStr), "preview_size defaults to default");
 
+        DashboardModel.SettingSpec cpm = DashboardModel.findByKey("can_profile_mode");
+        check(cpm != null && "auto".equals(cpm.defaultStr) && cpm.options.length == 4,
+                "can_profile_mode defaults to auto with 4 options");
+        DashboardModel.SettingSpec clm = DashboardModel.findByKey("can_learn_mode");
+        check(clm != null && !clm.defaultBool, "can_learn_mode defaults to false");
+
+        String cpSum = DashboardModel.parseCanProfileSummary(
+                "{\"v\":1,\"source\":\"learned\",\"profile_id\":\"learned\",\"fn_whl\":119,\"fn_sas\":68,\"fn_gear\":51,\"sas_sign\":-1}");
+        check(cpSum.contains("학습됨") && cpSum.contains("0x77") && cpSum.contains("0x44")
+                && cpSum.contains("0x33") && cpSum.contains("반전"),
+                "parseCanProfileSummary learned: " + cpSum);
+        String cpAuto = DashboardModel.parseCanProfileSummary(
+                "{\"v\":1,\"source\":\"auto\",\"profile_id\":\"ikpe2\",\"fn_whl\":110,\"fn_sas\":83,\"fn_gear\":94,\"sas_sign\":1}");
+        check(cpAuto.contains("자동감지") && cpAuto.contains("ikpe2") && cpAuto.contains("0x6E"),
+                "parseCanProfileSummary auto: " + cpAuto);
+
+        DashboardModel.LearnStatus ls = DashboardModel.parseCanLearnStatus(
+                "state=RUNNING\nstep=3\nprogress=3/10\nmessage=기어를 N으로\ngear=pending\nsas=pending\nwhl=pending\n");
+        check("RUNNING".equals(ls.state) && ls.step == 3 && "3/10".equals(ls.progress)
+                && ls.message.contains("N"), "parseCanLearnStatus");
+
         check(DashboardModel.findByKey("hide_pgs_test") == null, "hide_pgs_test removed");
 
         // Verify auto_cal parser (v=2)
@@ -1519,7 +1541,225 @@ public final class HostTests {
         check(parsed.contains("13.29") && parsed.contains("87") && parsed.contains("-0.72"),
                 "parseAutoCalSummary: " + parsed);
         check(DashboardModel.parseAutoCalSummary(null).contains("없음"), "null auto_cal summary");
-        System.out.println("HostTests: DashboardModel parity (24/24 settings) OK");
+        System.out.println("HostTests: DashboardModel parity (26/26 settings) OK");
+    }
+
+    private static void testMultiProfileAutoDetectAndCanLearner() {
+        // 1) CN7 real-bus dead-zero 0x29/0x46 + live rolling 0x6E/0x53/0x5E switches NIRO_EV -> IKPE2
+        byte[] zero8 = new byte[8];
+        byte[][] cn7Whl = new byte[][] {
+                new byte[] { 0x00, (byte) 0xC0, 0x00, (byte) 0x80, 0x00, 0x40, 0x00, (byte) 0x80 },
+                new byte[] { 0x00, (byte) 0xC0, 0x00, (byte) 0xC0, 0x00, 0x40, 0x00, (byte) 0x80 },
+                new byte[] { 0x00, 0x00, 0x00, 0x40, 0x00, 0x40, 0x00, (byte) 0x80 },
+                new byte[] { 0x00, 0x00, 0x00, (byte) 0x80, 0x00, 0x40, 0x00, (byte) 0x80 }
+        };
+        byte[][] cn7Sas = new byte[][] {
+                new byte[] { 0x05, 0x00, 0x00, 0x07, 0x02, 0x0C },
+                new byte[] { 0x05, 0x00, 0x00, 0x07, (byte) 0x9B, 0x12 },
+                new byte[] { 0x05, 0x00, 0x00, 0x07, 0x64, (byte) 0xD6 },
+                new byte[] { 0x05, 0x00, 0x00, 0x07, (byte) 0xEC, 0x18 }
+        };
+        byte[] cn7GearR = new byte[] { 0x00, (byte) 0x87, 0x00, (byte) 0xFF, 0x48, 0x00, 0x00, (byte) 0x90 };
+        CanSignals cn7Sig = new CanSignals(VehicleProfile.NIRO_EV, true);
+        for (int i = 0; i < CanSignals.DEAD_ZERO_THRESHOLD - 1; i++) {
+            cn7Sig.onRecord(0x29, zero8, 0, 8, i * 85L);
+            cn7Sig.onRecord(0x46, zero8, 0, 8, i * 85L + 1);
+            cn7Sig.onRecord(0x6E, cn7Whl[i % cn7Whl.length], 0, 8, i * 85L + 2);
+            cn7Sig.onRecord(0x53, cn7Sas[i % cn7Sas.length], 0, 6, i * 85L + 3);
+            cn7Sig.onRecord(0x5E, cn7GearR, 0, 8, i * 85L + 4);
+            check(cn7Sig.profile() == VehicleProfile.NIRO_EV, "CN7 waits until dead-zero threshold");
+        }
+        cn7Sig.onRecord(0x29, zero8, 0, 8, 900L);
+        cn7Sig.onRecord(0x46, zero8, 0, 8, 901L);
+        check(cn7Sig.profile() == VehicleProfile.IKPE2, "CN7 dead-zero switches NIRO_EV -> IKPE2");
+        cn7Sig.onRecord(0x5E, cn7GearR, 0, 8, 910L);
+        check(cn7Sig.snapshot().gear == 7, "CN7 decodes R=7 after auto-switch");
+
+        // 2) Reverse recovery: IKPE2 -> NIRO_EV on live Niro bus with dead 0x6E/0x53
+        CanSignals revSig = new CanSignals(VehicleProfile.IKPE2, true);
+        for (int i = 0; i < CanSignals.DEAD_ZERO_THRESHOLD; i++) {
+            revSig.onRecord(0x6E, zero8, 0, 8, i * 85L);
+            revSig.onRecord(0x53, zero8, 0, 6, i * 85L + 1);
+            revSig.onRecord(0x29, cn7Whl[i % cn7Whl.length], 0, 8, i * 85L + 2);
+            revSig.onRecord(0x46, cn7Sas[i % cn7Sas.length], 0, 5, i * 85L + 3);
+        }
+        check(revSig.profile() == VehicleProfile.NIRO_EV, "Reverse auto-detect switches IKPE2 -> NIRO_EV");
+
+        // 3) Static repeated candidate bytes (no rolling counter/change) must NOT trigger dead-zero switch
+        CanSignals staticGuard = new CanSignals(VehicleProfile.NIRO_EV, true);
+        for (int i = 0; i < 15; i++) {
+            staticGuard.onRecord(0x29, zero8, 0, 8, i * 85L);
+            staticGuard.onRecord(0x46, zero8, 0, 8, i * 85L + 1);
+            staticGuard.onRecord(0x6E, cn7Whl[0], 0, 8, i * 85L + 2);
+            staticGuard.onRecord(0x53, cn7Sas[0], 0, 6, i * 85L + 3);
+        }
+        check(staticGuard.profile() == VehicleProfile.NIRO_EV, "static non-changing candidate does not false-switch");
+
+        // 4) Parked NIRO_EV with live alive-counter bytes stays locked on NIRO_EV
+        CanSignals stayParked = new CanSignals(VehicleProfile.NIRO_EV, true);
+        for (int i = 0; i < 15; i++) {
+            stayParked.onRecord(0x29, cn7Whl[i % cn7Whl.length], 0, 8, i * 85L);
+            stayParked.onRecord(0x46, cn7Sas[i % cn7Sas.length], 0, 5, i * 85L + 1);
+            stayParked.onRecord(0x6E, cn7Whl[i % cn7Whl.length], 0, 8, i * 85L + 2);
+            stayParked.onRecord(0x53, cn7Sas[i % cn7Sas.length], 0, 6, i * 85L + 3);
+        }
+        check(stayParked.profile() == VehicleProfile.NIRO_EV, "live parked NIRO_EV stays locked");
+
+        // 5) Manual mode (autoDetect=false) ignores dead-zero bus
+        CanSignals manualSig = new CanSignals(VehicleProfile.NIRO_EV, false);
+        for (int i = 0; i < 15; i++) {
+            manualSig.onRecord(0x29, zero8, 0, 8, i * 85L);
+            manualSig.onRecord(0x46, zero8, 0, 8, i * 85L + 1);
+            manualSig.onRecord(0x6E, cn7Whl[i % cn7Whl.length], 0, 8, i * 85L + 2);
+            manualSig.onRecord(0x53, cn7Sas[i % cn7Sas.length], 0, 6, i * 85L + 3);
+        }
+        check(manualSig.profile() == VehicleProfile.NIRO_EV, "autoDetect=false locks profile");
+
+        // 6) CanLearner full 10-step discovery on unknown 3rd car (custom gear codes/byte/shift + inverted SAS)
+        VehicleProfile unk = runCanLearnerScenario(
+                0x33, 2, 4, 1, 2, 3, 4,
+                0x44, -1, 0x77, VehicleProfile.NIRO_EV);
+        check(unk != null && unk.isLearned, "CanLearner completed unknown 3rd car");
+        check(unk.fnGear == 0x33 && unk.gearByteIndex == 2 && unk.gearBitShift == 4,
+                "CanLearner gear slot: fn=0x" + Integer.toHexString(unk.fnGear) + " b=" + unk.gearByteIndex + " sh=" + unk.gearBitShift);
+        check(unk.gearValP == 1 && unk.gearValR == 2 && unk.gearValN == 3 && unk.gearValD == 4,
+                "CanLearner gear values");
+        check(unk.fnSas11 == 0x44 && unk.sasSign == -1,
+                "CanLearner SAS fn/sign: fn=0x" + Integer.toHexString(unk.fnSas11) + " sign=" + unk.sasSign);
+        check(unk.fnWhlSpd11 == 0x77, "CanLearner WHL fn=0x" + Integer.toHexString(unk.fnWhlSpd11));
+
+        // Verify learned profile decodes canonical gear & inverted SAS polarity via CanSignals
+        CanSignals learnedSig = new CanSignals(unk, false);
+        byte[] unkGearR = new byte[] { 0x00, 0x00, (byte) 0x20, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        learnedSig.onRecord(0x33, unkGearR, 0, 8, 100L);
+        check(learnedSig.snapshot().gear == 7, "learned R(2) maps to canonical 7");
+        byte[] unkGearD = new byte[] { 0x00, 0x00, (byte) 0x40, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        learnedSig.onRecord(0x33, unkGearD, 0, 8, 110L);
+        check(learnedSig.snapshot().gear == 5, "learned D(4) maps to canonical 5");
+        byte[] unkGearOther = new byte[] { 0x00, 0x00, (byte) 0x70, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        learnedSig.onRecord(0x33, unkGearOther, 0, 8, 120L);
+        check(learnedSig.snapshot().gear == 0x0E, "learned unknown nibble 7 does NOT trigger false R");
+        byte[] unkSasRawNeg = new byte[] { (byte) 0x30, (byte) 0xF8, 0x00, 0x07, 0x00, 0x00 }; // -200.0 deg raw -> +200.0 after sign=-1
+        learnedSig.onRecord(0x44, unkSasRawNeg, 0, 6, 130L);
+        checkClose(learnedSig.snapshot().sasDeg, 200.0, 0.05, "learned inverted SAS sign");
+
+        // 7) CanProfileStore JSON round-trip + learned candidate auto-switch
+        CanProfileStore.StoredCanProfile sp = CanProfileStore.StoredCanProfile.fromProfile(unk, "learned", 123456L);
+        String json = CanProfileStore.toJson(sp);
+        CanProfileStore.StoredCanProfile sp2 = CanProfileStore.parseJson(json);
+        check(sp2 != null && "learned".equals(sp2.source) && sp2.fnWhl == 0x77 && sp2.fnSas == 0x44
+                && sp2.fnGear == 0x33 && sp2.sasSign == -1 && sp2.gearValR == 2,
+                "CanProfileStore round-trip learned");
+        VehicleProfile resolved = sp2.resolve(VehicleProfile.NIRO_EV);
+        check(resolved.isLearned && resolved.fnWhlSpd11 == 0x77 && resolved.sasSign == -1, "resolved learned profile");
+
+        CanSignals autoToLearned = new CanSignals(VehicleProfile.NIRO_EV, true);
+        autoToLearned.setLearnedCandidate(resolved);
+        for (int i = 0; i < CanSignals.DEAD_ZERO_THRESHOLD; i++) {
+            autoToLearned.onRecord(0x29, zero8, 0, 8, i * 85L);
+            autoToLearned.onRecord(0x46, zero8, 0, 8, i * 85L + 1);
+            autoToLearned.onRecord(0x77, cn7Whl[i % cn7Whl.length], 0, 8, i * 85L + 2);
+            autoToLearned.onRecord(0x44, new byte[] { 0x05, 0x00, 0x00, 0x07, (byte) i, 0x00 }, 0, 6, i * 85L + 3);
+        }
+        check(autoToLearned.profile().isLearned && autoToLearned.profile().fnWhlSpd11 == 0x77,
+                "auto-detect switches to saved learned candidate");
+
+        // 8) CanLearner on CN7/IKPE2 layout and Niro EV layout
+        VehicleProfile cn7Learned = runCanLearnerScenario(
+                0x5E, 1, 0, 0, 7, 6, 5,
+                0x53, 1, 0x6E, VehicleProfile.NIRO_EV);
+        check(cn7Learned != null && cn7Learned.fnGear == 0x5E && cn7Learned.gearByteIndex == 1
+                && cn7Learned.gearBitShift == 0 && cn7Learned.fnSas11 == 0x53 && cn7Learned.fnWhlSpd11 == 0x6E
+                && cn7Learned.sasSign == 1, "CanLearner discovers CN7/IKPE2 map");
+
+        VehicleProfile niroLearned = runCanLearnerScenario(
+                0x21, 1, 3, 0, 7, 6, 5,
+                0x46, 1, 0x29, VehicleProfile.NIRO_EV);
+        check(niroLearned != null && niroLearned.fnGear == 0x21 && niroLearned.gearByteIndex == 1
+                && niroLearned.gearBitShift == 3 && niroLearned.fnSas11 == 0x46 && niroLearned.fnWhlSpd11 == 0x29
+                && niroLearned.sasSign == 1, "CanLearner discovers Niro EV map");
+
+        System.out.println("HostTests: multi-profile auto-detect & CanLearner OK");
+    }
+
+    private static VehicleProfile runCanLearnerScenario(
+            int fnGear, int gByte, int gShift, int vP, int vR, int vN, int vD,
+            int fnSas, int trueSasSign, int fnWhl, VehicleProfile base) {
+        CanLearner lr = new CanLearner();
+        long t = 1000L;
+        lr.start(t);
+        int noiseFn = 0x1A;
+        byte[] gBuf = new byte[8];
+        byte[] sBuf = new byte[6];
+        byte[] wBuf = new byte[8];
+        byte[] nBuf = new byte[8];
+
+        int tickIdx = 0;
+        while (lr.isActive() && tickIdx < 800) {
+            int st = lr.step();
+            int gVal = vP;
+            double sasPhysDeg = 0.0; // physical left = +
+            double spdKph = 0.0;
+            boolean revActive = false;
+
+            if (st == CanLearner.STEP_GEAR_P || st == CanLearner.STEP_GEAR_P2) {
+                gVal = vP;
+            } else if (st == CanLearner.STEP_GEAR_R) {
+                gVal = vR;
+                revActive = true;
+            } else if (st == CanLearner.STEP_GEAR_N) {
+                gVal = vN;
+            } else if (st == CanLearner.STEP_GEAR_D) {
+                gVal = vD;
+            } else if (st == CanLearner.STEP_SAS_CENTER) {
+                sasPhysDeg = 0.0;
+            } else if (st == CanLearner.STEP_SAS_LEFT) {
+                sasPhysDeg = 200.0;
+            } else if (st == CanLearner.STEP_SAS_RIGHT) {
+                sasPhysDeg = -200.0;
+            } else if (st == CanLearner.STEP_WHL_DRIVE || st == CanLearner.STEP_WHL_REV) {
+                // Move for 6 ticks, then stop for 10 ticks
+                int phase = tickIdx % 18;
+                spdKph = (phase < 6) ? 4.0 : 0.0;
+            }
+
+            // Fill frames
+            for (int k = 0; k < 8; k++) gBuf[k] = 0;
+            gBuf[gByte] = (byte) ((gVal & 0x0F) << gShift);
+
+            int rawSas = (int) Math.round(sasPhysDeg * trueSasSign * 10.0);
+            sBuf[0] = (byte) (rawSas & 0xFF);
+            sBuf[1] = (byte) ((rawSas >> 8) & 0xFF);
+            sBuf[2] = 0x00;
+            sBuf[3] = 0x07;
+            sBuf[4] = (byte) (tickIdx & 0xFF);
+            sBuf[5] = (byte) ((tickIdx * 7) & 0xFF);
+
+            int rawW = (int) Math.round(spdKph / 0.03125);
+            int alive = (tickIdx & 3) << 14;
+            for (int k = 0; k < 4; k++) {
+                int w = (rawW & 0x3FFF) | alive;
+                wBuf[k * 2] = (byte) (w & 0xFF);
+                wBuf[k * 2 + 1] = (byte) ((w >> 8) & 0xFF);
+            }
+
+            // Noise counter frame changes every tick (must be ignored by CanLearner)
+            nBuf[0] = (byte) tickIdx;
+            nBuf[1] = (byte) (tickIdx * 3);
+            nBuf[2] = (byte) (tickIdx >> 1);
+            nBuf[3] = 0x07;
+
+            lr.onRecord(noiseFn, nBuf, 0, 8, t);
+            lr.onRecord(fnGear, gBuf, 0, 8, t + 1);
+            lr.onRecord(fnSas, sBuf, 0, 6, t + 2);
+            lr.onRecord(fnWhl, wBuf, 0, 8, t + 3);
+            lr.tick(t + 10, revActive);
+
+            t += 150L;
+            tickIdx++;
+        }
+        check(lr.isDone(), "CanLearner failed (step=" + lr.step() + "): " + lr.failReason());
+        return lr.buildLearnedProfile(base);
     }
 
     private static void testCanIncompatibilityGuard() {

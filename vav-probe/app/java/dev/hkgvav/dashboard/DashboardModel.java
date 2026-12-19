@@ -84,9 +84,23 @@ public final class DashboardModel {
     }
 
     private static List<SettingSpec> buildSpecs() {
-        List<SettingSpec> list = new ArrayList<SettingSpec>(24);
+        List<SettingSpec> list = new ArrayList<SettingSpec>(26);
 
-        // Category 0: 핵심 · 보정 (10)
+        // Category 0: 핵심 · 보정 (12)
+        list.add(segmented("can_profile_mode", CAT_TUNING,
+                "차량 CAN 자동 감지",
+                "차종별 HSCAN 맵 자동 감지 또는 고정 · 학습값 선택",
+                "auto",
+                opt("auto", "자동", "자동 감지 (권장 — DE22EV/IKPE2/CN7/학습값)"),
+                opt("de22ev", "DE22EV", "고정 DE22EV (0x29/0x46/0x21)"),
+                opt("ikpe2", "IKPE2", "고정 IKPE2/CN7 (0x6E/0x53/0x5E)"),
+                opt("learned", "학습값", "학습된 프로파일 사용")));
+
+        list.add(toggle("can_learn_mode", CAT_TUNING,
+                "CAN 학습 모드 (신규 차종)",
+                "ON 시 정차 변속(P→R→N→D) · 핸들 좌우 · 저속 전후진으로 자동 탐색",
+                false));
+
         list.add(stepper("steer_ratio", CAT_TUNING,
                 "조향비 보정 (Steer Ratio)",
                 "auto: 저속 주차 자동 학습 (기본 13.3)",
@@ -373,5 +387,108 @@ public final class DashboardModel {
         } catch (Throwable ignored) {
             return "학습 데이터 파싱 대기";
         }
+    }
+
+    public static final class LearnStatus {
+        public final String state;
+        public final int step;
+        public final String progress;
+        public final String message;
+        public final String gear;
+        public final String sas;
+        public final String whl;
+
+        public LearnStatus(String state, int step, String progress, String message,
+                           String gear, String sas, String whl) {
+            this.state = state;
+            this.step = step;
+            this.progress = progress;
+            this.message = message;
+            this.gear = gear;
+            this.sas = sas;
+            this.whl = whl;
+        }
+    }
+
+    public static LearnStatus parseCanLearnStatus(String rawText) {
+        if (rawText == null || rawText.trim().length() == 0) {
+            return new LearnStatus("WAITING", 0, "0/10", "후방카메라 서비스 응답 대기 중...", "pending", "pending", "pending");
+        }
+        String state = "WAITING";
+        int step = 0;
+        String progress = "0/10";
+        String message = "";
+        String gear = "pending";
+        String sas = "pending";
+        String whl = "pending";
+        String[] lines = rawText.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String ln = lines[i];
+            int eq = ln.indexOf('=');
+            if (eq <= 0) continue;
+            String k = ln.substring(0, eq).trim();
+            String v = ln.substring(eq + 1).trim();
+            if ("state".equals(k)) state = v;
+            else if ("step".equals(k)) {
+                try { step = Integer.parseInt(v); } catch (NumberFormatException ignored) {}
+            } else if ("progress".equals(k)) progress = v;
+            else if ("message".equals(k)) message = v;
+            else if ("gear".equals(k)) gear = v;
+            else if ("sas".equals(k)) sas = v;
+            else if ("whl".equals(k)) whl = v;
+        }
+        return new LearnStatus(state, step, progress, message, gear, sas, whl);
+    }
+
+    public static String parseCanProfileSummary(String jsonText) {
+        if (jsonText == null || jsonText.trim().length() == 0) {
+            return "기본 감지 대기 (auto)";
+        }
+        String source = extractJsonScalar(jsonText, "source");
+        String pid = extractJsonScalar(jsonText, "profile_id");
+        String w = extractJsonScalar(jsonText, "fn_whl");
+        String s = extractJsonScalar(jsonText, "fn_sas");
+        String g = extractJsonScalar(jsonText, "fn_gear");
+        String sign = extractJsonScalar(jsonText, "sas_sign");
+        if (pid == null || pid.length() == 0) {
+            return "프로파일 정보 대기";
+        }
+        String tag = "learned".equalsIgnoreCase(source) ? "학습됨" : "자동감지";
+        try {
+            if (w != null && s != null && g != null) {
+                int wi = Integer.parseInt(w);
+                int si = Integer.parseInt(s);
+                int gi = Integer.parseInt(g);
+                int sg = (sign != null && Integer.parseInt(sign) < 0) ? -1 : 1;
+                String signSuffix = sg < 0 ? " (SAS반전)" : "";
+                return String.format(Locale.US, "%s: %s%s\nW 0x%02X · S 0x%02X · G 0x%02X",
+                        tag, pid, signSuffix, wi, si, gi);
+            }
+        } catch (NumberFormatException ignored) {
+        }
+        return tag + ": " + pid;
+    }
+
+    private static String extractJsonScalar(String json, String key) {
+        String needle = "\"" + key + "\"";
+        int idx = json.indexOf(needle);
+        if (idx < 0) return null;
+        int colon = json.indexOf(':', idx + needle.length());
+        if (colon < 0) return null;
+        int i = colon + 1;
+        int n = json.length();
+        while (i < n && json.charAt(i) <= ' ') i++;
+        if (i >= n) return null;
+        if (json.charAt(i) == '"') {
+            int end = json.indexOf('"', i + 1);
+            return end > i ? json.substring(i + 1, end) : null;
+        }
+        int start = i;
+        while (i < n) {
+            char c = json.charAt(i);
+            if (c == ',' || c == '}' || c <= ' ') break;
+            i++;
+        }
+        return i > start ? json.substring(start, i) : null;
     }
 }

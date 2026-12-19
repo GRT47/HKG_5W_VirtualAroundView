@@ -7,6 +7,11 @@ import java.util.Locale;
  * Pure Java (zero android.* dependencies) so HostTests verifies multi-car decoding and kinematics.
  */
 public final class VehicleProfile {
+    public static final int DEFAULT_GEAR_P = 0;
+    public static final int DEFAULT_GEAR_R = 7;
+    public static final int DEFAULT_GEAR_N = 6;
+    public static final int DEFAULT_GEAR_D = 5;
+
     public static final VehicleProfile NIRO_EV = new VehicleProfile(
             "de22ev",
             "Kia Niro EV (DE22EV / tcc897x)",
@@ -17,6 +22,11 @@ public final class VehicleProfile {
             1,
             3,
             5,
+            DEFAULT_GEAR_P,
+            DEFAULT_GEAR_R,
+            DEFAULT_GEAR_N,
+            DEFAULT_GEAR_D,
+            1,
             0x11,
             0x3E,
             0x3B,
@@ -42,6 +52,7 @@ public final class VehicleProfile {
             285.0f,
             620.0f,
             22.0f,
+            false,
             false
     );
 
@@ -55,6 +66,11 @@ public final class VehicleProfile {
             1,
             0,
             -1,
+            DEFAULT_GEAR_P,
+            DEFAULT_GEAR_R,
+            DEFAULT_GEAR_N,
+            DEFAULT_GEAR_D,
+            1,
             -1,
             -1,
             -1,
@@ -80,8 +96,14 @@ public final class VehicleProfile {
             340.0f,
             620.0f,
             22.0f,
+            false,
             false
     );
+
+    public static final VehicleProfile[] ALL_PROFILES = new VehicleProfile[] {
+            NIRO_EV,
+            IKPE2
+    };
 
     public final String id;
     public final String displayName;
@@ -92,6 +114,11 @@ public final class VehicleProfile {
     public final int gearByteIndex;
     public final int gearBitShift;
     public final int readyByteIndex;
+    public final int gearValP;
+    public final int gearValR;
+    public final int gearValN;
+    public final int gearValD;
+    public final int sasSign;
     public final int fnSpeed;
     public final int fnEsp12;
     public final int fnPas11;
@@ -118,6 +145,7 @@ public final class VehicleProfile {
     public final float bumperVEdge;
     public final float bumperVArch;
     public final boolean isOverride;
+    public final boolean isLearned;
 
     private VehicleProfile(
             String id,
@@ -129,6 +157,11 @@ public final class VehicleProfile {
             int gearByteIndex,
             int gearBitShift,
             int readyByteIndex,
+            int gearValP,
+            int gearValR,
+            int gearValN,
+            int gearValD,
+            int sasSign,
             int fnSpeed,
             int fnEsp12,
             int fnPas11,
@@ -154,7 +187,8 @@ public final class VehicleProfile {
             float minVPx,
             float bumperVEdge,
             float bumperVArch,
-            boolean isOverride) {
+            boolean isOverride,
+            boolean isLearned) {
         this.id = id;
         this.displayName = displayName;
         this.fnWhlSpd11 = fnWhlSpd11;
@@ -164,6 +198,11 @@ public final class VehicleProfile {
         this.gearByteIndex = gearByteIndex;
         this.gearBitShift = gearBitShift;
         this.readyByteIndex = readyByteIndex;
+        this.gearValP = gearValP;
+        this.gearValR = gearValR;
+        this.gearValN = gearValN;
+        this.gearValD = gearValD;
+        this.sasSign = (sasSign < 0) ? -1 : 1;
         this.fnSpeed = fnSpeed;
         this.fnEsp12 = fnEsp12;
         this.fnPas11 = fnPas11;
@@ -190,6 +229,7 @@ public final class VehicleProfile {
         this.bumperVEdge = bumperVEdge;
         this.bumperVArch = bumperVArch;
         this.isOverride = isOverride;
+        this.isLearned = isLearned;
     }
 
     /** Returns a copy with overridden optical/bumper/body parameters while preserving HSCAN mux mapping. */
@@ -203,11 +243,58 @@ public final class VehicleProfile {
                 this.id, this.displayName,
                 this.fnWhlSpd11, this.fnSas11, this.fnGear, this.gearMinLen,
                 this.gearByteIndex, this.gearBitShift, this.readyByteIndex,
+                this.gearValP, this.gearValR, this.gearValN, this.gearValD, this.sasSign,
                 this.fnSpeed, this.fnEsp12, this.fnPas11,
                 wheelbaseM, trackM, rearTrackM, effectiveRearTrackM,
                 rearOverhangM, frontOverhangM, widthMirrorsM, defaultSteerRatio,
                 fx, fy, k1, k2, cx, cy,
-                pitchDeg, rollDeg, yawDeg, camZ, camX, minVPx, bumperVEdge, bumperVArch, true);
+                pitchDeg, rollDeg, yawDeg, camZ, camX, minVPx, bumperVEdge, bumperVArch,
+                true, this.isLearned);
+    }
+
+    /** Returns a copy with a learned/custom HSCAN mux mapping while preserving optical/body geometry. */
+    public VehicleProfile withCanMap(
+            String id,
+            String displayName,
+            int fnWhlSpd11,
+            int fnSas11,
+            int fnGear,
+            int gearMinLen,
+            int gearByteIndex,
+            int gearBitShift,
+            int gearValP,
+            int gearValR,
+            int gearValN,
+            int gearValD,
+            int sasSign,
+            boolean isLearned) {
+        return new VehicleProfile(
+                id, displayName,
+                fnWhlSpd11 & 0xFF, fnSas11 & 0xFF, fnGear & 0xFF,
+                Math.max(1, gearMinLen), Math.max(0, gearByteIndex), Math.max(0, Math.min(4, gearBitShift)),
+                -1,
+                gearValP & 0x0F, gearValR & 0x0F, gearValN & 0x0F, gearValD & 0x0F,
+                (sasSign < 0) ? -1 : 1,
+                -1, -1, -1,
+                this.wheelbaseM, this.trackM, this.rearTrackM, this.effectiveRearTrackM,
+                this.rearOverhangM, this.frontOverhangM, this.widthMirrorsM, this.defaultSteerRatio,
+                this.fx, this.fy, this.k1, this.k2, this.cx, this.cy,
+                this.pitchDeg, this.rollDeg, this.yawDeg, this.camZ, this.camX,
+                this.minVPx, this.bumperVEdge, this.bumperVArch,
+                this.isOverride, isLearned);
+    }
+
+    public static VehicleProfile findById(String id) {
+        if (id == null) {
+            return null;
+        }
+        String needle = id.trim().toLowerCase(Locale.US);
+        for (int i = 0; i < ALL_PROFILES.length; i++) {
+            if (ALL_PROFILES[i].id.equals(needle)) {
+                return ALL_PROFILES[i];
+            }
+        }
+        return null;
     }
 
     /** True if this profile has identical optical, bumper, and body dimensions to {@code o}. */
@@ -255,7 +342,15 @@ public final class VehicleProfile {
         if (idx >= buf.length) {
             return -1;
         }
-        return (buf[idx] >> gearBitShift) & 0x0F;
+        int raw = (buf[idx] >> gearBitShift) & 0x0F;
+        if (!isLearned) {
+            return raw;
+        }
+        if (raw == gearValP) return DEFAULT_GEAR_P;
+        if (raw == gearValR) return DEFAULT_GEAR_R;
+        if (raw == gearValN) return DEFAULT_GEAR_N;
+        if (raw == gearValD) return DEFAULT_GEAR_D;
+        return 0x0E;
     }
 
     public int decodeReady(int fn, byte[] buf, int off, int len) {

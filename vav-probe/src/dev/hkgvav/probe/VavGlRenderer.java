@@ -1927,7 +1927,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.20";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.21";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

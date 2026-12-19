@@ -36,7 +36,10 @@ import org.json.JSONObject;
  */
 public final class DashboardActivity extends Activity {
     private static final String AUTO_CAL_PATH = "/data/hmgapi/public/vav_probe/auto_cal.txt";
-    private static final String APP_VERSION = "v0.5.20";
+    private static final String AUTO_CAN_PROFILE_PATH = "/data/hmgapi/public/vav_probe/auto_can_profile.json";
+    private static final String CAN_LEARN_STATUS_PATH = "/data/hmgapi/public/vav_probe/can_learn_status.txt";
+    private static final long LEARN_POLL_MS = 500L;
+    private static final String APP_VERSION = "v0.5.21";
 
     private static final int COL_BG = Color.parseColor("#0B1017");
     private static final int COL_HEADER = Color.parseColor("#111824");
@@ -70,9 +73,16 @@ public final class DashboardActivity extends Activity {
 
     private TextView statusPill;
     private TextView autoCalView;
+    private TextView canProfileView;
     private ScrollView cardScroll;
     private LinearLayout cardGridContainer;
     private final Button[] navButtons = new Button[DashboardModel.CATEGORY_TITLES.length];
+    private AlertDialog learnDialog;
+    private TextView learnProgressView;
+    private TextView learnMessageView;
+    private TextView learnDetailView;
+    private boolean learnPolling;
+    private long learnBaselineMtime = -1L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -91,6 +101,8 @@ public final class DashboardActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopLearnPolling();
+        dismissLearnDialog();
         super.onDestroy();
         ioExecutor.shutdownNow();
     }
@@ -267,8 +279,22 @@ public final class DashboardActivity extends Activity {
         autoCalView.setText("불러오는 중...");
         autoCalView.setTextColor(COL_TEXT);
         autoCalView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        autoCalView.setPadding(0, dp(4), 0, dp(4));
+        autoCalView.setPadding(0, dp(4), 0, dp(6));
         calCard.addView(autoCalView);
+
+        TextView canTitle = new TextView(this);
+        canTitle.setText("CAN 프로파일");
+        canTitle.setTextColor(COL_ACCENT);
+        canTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        canTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        calCard.addView(canTitle);
+
+        canProfileView = new TextView(this);
+        canProfileView.setText("불러오는 중...");
+        canProfileView.setTextColor(COL_TEXT);
+        canProfileView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        canProfileView.setPadding(0, dp(3), 0, dp(6));
+        calCard.addView(canProfileView);
 
         TextView noteView = new TextView(this);
         noteView.setText("변경 즉시 저장 · 재부팅 불필요");
@@ -385,9 +411,21 @@ public final class DashboardActivity extends Activity {
                 @Override
                 public void onClick(View v) {
                     boolean next = !readBoolValue(spec);
-                    values.put(spec.key, Boolean.valueOf(next));
-                    applyToggleStyle(toggleBtn, next);
-                    persistSettingsAsync();
+                    if ("can_learn_mode".equals(spec.key)) {
+                        if (next) {
+                            confirmStartCanLearn(spec, toggleBtn);
+                        } else {
+                            values.put(spec.key, Boolean.FALSE);
+                            applyToggleStyle(toggleBtn, false);
+                            stopLearnPolling();
+                            dismissLearnDialog();
+                            persistSettingsAsync();
+                        }
+                    } else {
+                        values.put(spec.key, Boolean.valueOf(next));
+                        applyToggleStyle(toggleBtn, next);
+                        persistSettingsAsync();
+                    }
                 }
             });
             card.addView(toggleBtn, new LinearLayout.LayoutParams(dp(92), dp(44)));
@@ -568,7 +606,7 @@ public final class DashboardActivity extends Activity {
     private void confirmResetDefaults() {
         new AlertDialog.Builder(this)
                 .setTitle("기본값 복원")
-                .setMessage("모든 어라운드뷰 설정(23개)을 권장 기본값으로 되돌릴까요?")
+                .setMessage("모든 어라운드뷰 설정(" + DashboardModel.ALL_SPECS.size() + "개)을 권장 기본값으로 되돌릴까요?")
                 .setNegativeButton("취소", null)
                 .setPositiveButton("복원", new DialogInterface.OnClickListener() {
                     @Override
@@ -588,6 +626,7 @@ public final class DashboardActivity extends Activity {
             @Override
             public void run() {
                 final String autoCalSummary = readAutoCalTextSafe();
+                final String canProfileSummary = readCanProfileTextSafe();
                 HmgApi api = HmgApi.connect();
                 final boolean avail = api.available();
                 JSONObject raw = null;
@@ -607,6 +646,9 @@ public final class DashboardActivity extends Activity {
                         if (isFinishing()) return;
                         apiAvailable = avail;
                         autoCalView.setText(autoCalSummary);
+                        if (canProfileView != null) {
+                            canProfileView.setText(canProfileSummary);
+                        }
                         if (!avail) {
                             setStatus("HMG-API 미연결 (기본값 표시)", COL_ERR);
                             return;
@@ -706,10 +748,151 @@ public final class DashboardActivity extends Activity {
         });
     }
 
+    private final Runnable learnPollTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!learnPolling || isFinishing()) {
+                return;
+            }
+            File sf = new File(CAN_LEARN_STATUS_PATH);
+            long mtime = sf.isFile() ? sf.lastModified() : -1L;
+            String raw = (sf.isFile()) ? readFileTextSafe(sf, 4096) : null;
+            DashboardModel.LearnStatus st = DashboardModel.parseCanLearnStatus(raw);
+            boolean fresh = (mtime > learnBaselineMtime) || "RUNNING".equals(st.state);
+            if (fresh) {
+                if (learnProgressView != null) {
+                    learnProgressView.setText("진행 " + st.progress + "  ·  " + st.state);
+                }
+                if (learnMessageView != null) {
+                    learnMessageView.setText(st.message);
+                }
+                if (learnDetailView != null) {
+                    learnDetailView.setText("GEAR: " + st.gear + "\nSAS:  " + st.sas + "\nWHL:  " + st.whl);
+                }
+                if ("DONE".equals(st.state)) {
+                    stopLearnPolling();
+                    values.put("can_learn_mode", Boolean.FALSE);
+                    values.put("can_profile_mode", "learned");
+                    renderActiveCategory();
+                    persistSettingsAsync();
+                    if (canProfileView != null) {
+                        canProfileView.setText(readCanProfileTextSafe());
+                    }
+                    setStatus("CAN 학습 완료 · 학습값 적용됨", COL_ACCENT);
+                    return;
+                }
+                if ("FAILED".equals(st.state)) {
+                    stopLearnPolling();
+                    values.put("can_learn_mode", Boolean.FALSE);
+                    renderActiveCategory();
+                    persistSettingsAsync();
+                    setStatus("CAN 학습 중단", COL_WARN);
+                    return;
+                }
+            } else {
+                if (learnProgressView != null) learnProgressView.setText("시작 준비 중...");
+                if (learnMessageView != null) learnMessageView.setText("후방카메라 서비스에 학습 시작 요청 중...");
+            }
+            mainHandler.postDelayed(this, LEARN_POLL_MS);
+        }
+    };
+
+    private void confirmStartCanLearn(final DashboardModel.SettingSpec spec, final Button toggleBtn) {
+        new AlertDialog.Builder(this)
+                .setTitle("CAN 학습 모드 주의")
+                .setMessage("정차 상태에서 기어 변속(P→R→N→D→P)과 핸들 좌우 회전을 진행한 뒤, 마지막 단계에서 천천히 전진·후진을 진행합니다.\n\n"
+                        + "• 반드시 전·후진 2~3m 이상 이동 가능한 안전한 평지에서 시작하세요.\n"
+                        + "• 주변 장애물과 보행자를 확인한 뒤 진행하세요.\n"
+                        + "• 진행 중 언제든지 취소할 수 있습니다.")
+                .setNegativeButton("취소", null)
+                .setPositiveButton("확인 후 시작", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        values.put(spec.key, Boolean.TRUE);
+                        applyToggleStyle(toggleBtn, true);
+                        learnBaselineMtime = new File(CAN_LEARN_STATUS_PATH).lastModified();
+                        persistSettingsAsync();
+                        showLearnDialogAndPoll();
+                    }
+                })
+                .show();
+    }
+
+    private void showLearnDialogAndPoll() {
+        dismissLearnDialog();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(18), dp(22), dp(14));
+        box.setBackgroundColor(COL_CARD);
+
+        learnProgressView = new TextView(this);
+        learnProgressView.setText("시작 준비 중...");
+        learnProgressView.setTextColor(COL_ACCENT);
+        learnProgressView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        learnProgressView.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(learnProgressView);
+
+        learnMessageView = new TextView(this);
+        learnMessageView.setText("정차 상태에서 기어 P→R→N→D→P, 핸들 좌우, 저속 전후진을 순서대로 진행합니다.\n후진(R) 화면 전환 시에도 상단 배너로 안내가 계속 표시됩니다.");
+        learnMessageView.setTextColor(COL_TEXT);
+        learnMessageView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        learnMessageView.setPadding(0, dp(10), 0, dp(12));
+        box.addView(learnMessageView);
+
+        learnDetailView = new TextView(this);
+        learnDetailView.setText("GEAR: pending\nSAS:  pending\nWHL:  pending");
+        learnDetailView.setTextColor(COL_SUBTEXT);
+        learnDetailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        learnDetailView.setTypeface(Typeface.MONOSPACE);
+        box.addView(learnDetailView);
+
+        learnDialog = new AlertDialog.Builder(this)
+                .setTitle("CAN 학습 모드")
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton("취소 / 닫기", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        stopLearnPolling();
+                        if (readBoolValue(DashboardModel.findByKey("can_learn_mode"))) {
+                            values.put("can_learn_mode", Boolean.FALSE);
+                            renderActiveCategory();
+                            persistSettingsAsync();
+                        }
+                        learnDialog = null;
+                    }
+                })
+                .create();
+        learnDialog.show();
+        learnPolling = true;
+        mainHandler.removeCallbacks(learnPollTask);
+        mainHandler.post(learnPollTask);
+    }
+
+    private void stopLearnPolling() {
+        learnPolling = false;
+        mainHandler.removeCallbacks(learnPollTask);
+    }
+
+    private void dismissLearnDialog() {
+        AlertDialog d = learnDialog;
+        learnDialog = null;
+        if (d != null) {
+            try { d.dismiss(); } catch (Throwable ignored) {}
+        }
+    }
+
     private static String readAutoCalTextSafe() {
-        File f = new File(AUTO_CAL_PATH);
-        if (!f.isFile()) {
-            return DashboardModel.parseAutoCalSummary(null);
+        return DashboardModel.parseAutoCalSummary(readFileTextSafe(new File(AUTO_CAL_PATH), 4096));
+    }
+
+    private static String readCanProfileTextSafe() {
+        return DashboardModel.parseCanProfileSummary(readFileTextSafe(new File(AUTO_CAN_PROFILE_PATH), 8192));
+    }
+
+    private static String readFileTextSafe(File f, int maxBytes) {
+        if (f == null || !f.isFile()) {
+            return null;
         }
         FileInputStream fis = null;
         try {
@@ -719,11 +902,11 @@ public final class DashboardActivity extends Activity {
             int n;
             while ((n = fis.read(buf)) >= 0) {
                 baos.write(buf, 0, n);
-                if (baos.size() > 4096) break;
+                if (baos.size() > maxBytes) break;
             }
-            return DashboardModel.parseAutoCalSummary(baos.toString("US-ASCII"));
+            return baos.toString("UTF-8");
         } catch (Throwable ignored) {
-            return DashboardModel.parseAutoCalSummary(null);
+            return null;
         } finally {
             if (fis != null) {
                 try { fis.close(); } catch (Throwable ignored) {}

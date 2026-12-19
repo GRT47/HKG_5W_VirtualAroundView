@@ -4,7 +4,7 @@ import java.util.Locale;
 
 /**
  * Decodes HSCAN records relevant to odometry and parking according to the active VehicleProfile
- * (with optional zero-alloc runtime auto-detection fallback for IKPE2/tcc803x vehicles).
+ * (with zero-alloc multi-profile liveness + signature auto-detection across built-in and learned maps).
  * Pure Java so it can be unit-tested on the host without Android dependencies.
  */
 public final class CanSignals implements HscanFramer.RecordListener {
@@ -15,6 +15,40 @@ public final class CanSignals implements HscanFramer.RecordListener {
     public static final int FN_PAS11 = 0x3B;
     public static final int FN_ESP12 = 0x3E;
     public static final int FN_SAS11 = 0x46;
+
+    public static final int DEAD_ZERO_THRESHOLD = 10;
+    public static final int MIN_CAND_LIVE_OK = 3;
+    public static final int MIN_DEAD_SWITCH_CHANGES = 2;
+    private static final int MAX_CANDIDATES = 4;
+
+    private static final class ProfileHealth {
+        VehicleProfile profile;
+        int whlBadStreak;
+        int whlZeroStreak;
+        int sasZeroStreak;
+        int whlLiveOk;
+        int sasLiveOk;
+        int frameChanged;
+        int gearSeenMask;
+        boolean hasLastWhlSig;
+        long lastWhlSig;
+        boolean hasLastSasSig;
+        long lastSasSig;
+
+        void resetCounters() {
+            whlBadStreak = 0;
+            whlZeroStreak = 0;
+            sasZeroStreak = 0;
+            whlLiveOk = 0;
+            sasLiveOk = 0;
+            frameChanged = 0;
+            gearSeenMask = 0;
+            hasLastWhlSig = false;
+            lastWhlSig = 0L;
+            hasLastSasSig = false;
+            lastSasSig = 0L;
+        }
+    }
 
     public interface TelemetrySink {
         void onRelevantRecord(int fn, Snapshot snap, long tMs);
@@ -39,11 +73,11 @@ public final class CanSignals implements HscanFramer.RecordListener {
     private static final String ZERO_PAS11_HEX = "00000000";
 
     private VehicleProfile profile;
-    private final boolean autoDetect;
+    private volatile boolean autoDetect;
     private final Snapshot probeSnap = new Snapshot();
-    private int autoNiroBadWhl;
-    private int autoIkpeGoodWhl;
-    private int autoIkpeGoodSas;
+    private final ProfileHealth[] candidates = new ProfileHealth[MAX_CANDIDATES];
+    private int candidateCount;
+    private VehicleProfile learnedCandidate;
 
     private final Snapshot current = new Snapshot();
     private final Snapshot sinkSnap = new Snapshot();
@@ -64,6 +98,62 @@ public final class CanSignals implements HscanFramer.RecordListener {
     public CanSignals(VehicleProfile initialProfile, boolean autoDetect) {
         this.profile = (initialProfile != null) ? initialProfile : VehicleProfile.NIRO_EV;
         this.autoDetect = autoDetect;
+        for (int i = 0; i < MAX_CANDIDATES; i++) {
+            candidates[i] = new ProfileHealth();
+        }
+        rebuildCandidatesLocked();
+    }
+
+    public synchronized boolean isAutoDetect() {
+        return autoDetect;
+    }
+
+    public synchronized void setAutoDetect(boolean enabled) {
+        if (this.autoDetect == enabled) {
+            return;
+        }
+        this.autoDetect = enabled;
+        resetCandidateCountersLocked();
+    }
+
+    public synchronized void setLearnedCandidate(VehicleProfile learned) {
+        this.learnedCandidate = (learned != null && learned.isLearned) ? learned : null;
+        rebuildCandidatesLocked();
+    }
+
+    private void rebuildCandidatesLocked() {
+        candidateCount = 0;
+        for (int i = 0; i < VehicleProfile.ALL_PROFILES.length && candidateCount < MAX_CANDIDATES; i++) {
+            candidates[candidateCount].profile = VehicleProfile.ALL_PROFILES[i];
+            candidates[candidateCount].resetCounters();
+            candidateCount++;
+        }
+        if (learnedCandidate != null && candidateCount < MAX_CANDIDATES) {
+            candidates[candidateCount].profile = learnedCandidate;
+            candidates[candidateCount].resetCounters();
+            candidateCount++;
+        }
+        if (profile != null && findCandidateLocked(profile.id) < 0 && candidateCount < MAX_CANDIDATES) {
+            candidates[candidateCount].profile = profile;
+            candidates[candidateCount].resetCounters();
+            candidateCount++;
+        }
+    }
+
+    private void resetCandidateCountersLocked() {
+        for (int i = 0; i < candidateCount; i++) {
+            candidates[i].resetCounters();
+        }
+    }
+
+    private int findCandidateLocked(String id) {
+        if (id == null) return -1;
+        for (int i = 0; i < candidateCount; i++) {
+            if (candidates[i].profile != null && id.equals(candidates[i].profile.id)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     public synchronized VehicleProfile profile() {
@@ -74,14 +164,15 @@ public final class CanSignals implements HscanFramer.RecordListener {
         if (p == null || p == this.profile) {
             return;
         }
+        if (p.isLearned) {
+            this.learnedCandidate = p;
+        }
         switchProfileLocked(p);
     }
 
     private void switchProfileLocked(VehicleProfile next) {
         this.profile = next;
-        this.autoNiroBadWhl = 0;
-        this.autoIkpeGoodWhl = 0;
-        this.autoIkpeGoodSas = 0;
+        rebuildCandidatesLocked();
         this.current.rawFn = -1;
         this.current.gear = -1;
         this.current.ready = -1;
@@ -125,35 +216,8 @@ public final class CanSignals implements HscanFramer.RecordListener {
             fnNonZero[fn]++;
         }
 
-        if (autoDetect && profile == VehicleProfile.NIRO_EV) {
-            if (fn == VehicleProfile.NIRO_EV.fnWhlSpd11 && len >= 8) {
-                probeSnap.whlFl = decodeWhl(buf, off);
-                probeSnap.whlFr = decodeWhl(buf, off + 2);
-                probeSnap.whlRl = decodeWhl(buf, off + 4);
-                probeSnap.whlRr = decodeWhl(buf, off + 6);
-                if (!OdometryTracker.isWheelSamplePlausible(probeSnap)) {
-                    autoNiroBadWhl++;
-                } else {
-                    autoNiroBadWhl = 0;
-                }
-            } else if (fn == VehicleProfile.IKPE2.fnWhlSpd11 && len >= 8) {
-                probeSnap.whlFl = decodeWhl(buf, off);
-                probeSnap.whlFr = decodeWhl(buf, off + 2);
-                probeSnap.whlRl = decodeWhl(buf, off + 4);
-                probeSnap.whlRr = decodeWhl(buf, off + 6);
-                if (OdometryTracker.isWheelSamplePlausible(probeSnap)) {
-                    autoIkpeGoodWhl++;
-                }
-            } else if (fn == VehicleProfile.IKPE2.fnSas11 && len >= 5) {
-                if ((buf[off + 3] & 0xFF) == 0x07) {
-                    autoIkpeGoodSas++;
-                }
-            }
-            if (autoNiroBadWhl >= OdometryTracker.CAN_INCOMPAT_THRESHOLD
-                    && autoIkpeGoodWhl >= 3
-                    && autoIkpeGoodSas >= 3) {
-                switchProfileLocked(VehicleProfile.IKPE2);
-            }
+        if (autoDetect && candidateCount > 1) {
+            evaluateAutoDetectLocked(fn, buf, off, len, nz);
         }
 
         int canonicalFn = -1;
@@ -175,7 +239,7 @@ public final class CanSignals implements HscanFramer.RecordListener {
                 if ((raw & 0x8000) != 0) {
                     raw -= 0x10000;
                 }
-                current.sasDeg = raw * 0.1;
+                current.sasDeg = raw * 0.1 * profile.sasSign;
                 current.sasSpd = (buf[off + 2] & 0xFF) * 4;
                 if (current.sasDeg < sasMin) sasMin = current.sasDeg;
                 if (current.sasDeg > sasMax) sasMax = current.sasDeg;
@@ -214,6 +278,104 @@ public final class CanSignals implements HscanFramer.RecordListener {
             copyInto(sinkSnap);
             sink.onRelevantRecord(canonicalFn, sinkSnap, tMs);
         }
+    }
+
+    private void evaluateAutoDetectLocked(int fn, byte[] buf, int off, int len, boolean nz) {
+        long sig = packSig64(buf, off, len);
+        int curIdx = -1;
+        for (int i = 0; i < candidateCount; i++) {
+            ProfileHealth h = candidates[i];
+            VehicleProfile vp = h.profile;
+            if (vp == null) continue;
+            if (vp.id.equals(profile.id)) {
+                curIdx = i;
+            }
+            if (fn == vp.fnWhlSpd11 && len >= 8) {
+                if (h.hasLastWhlSig && h.lastWhlSig != sig && h.frameChanged < 1000000) {
+                    h.frameChanged++;
+                }
+                h.lastWhlSig = sig;
+                h.hasLastWhlSig = true;
+                if (!nz) {
+                    h.whlZeroStreak++;
+                    h.whlBadStreak = 0;
+                } else {
+                    probeSnap.whlFl = decodeWhl(buf, off);
+                    probeSnap.whlFr = decodeWhl(buf, off + 2);
+                    probeSnap.whlRl = decodeWhl(buf, off + 4);
+                    probeSnap.whlRr = decodeWhl(buf, off + 6);
+                    h.whlZeroStreak = 0;
+                    if (!OdometryTracker.isWheelSamplePlausible(probeSnap)) {
+                        h.whlBadStreak++;
+                    } else {
+                        h.whlBadStreak = 0;
+                        if (h.whlLiveOk < 1000000) h.whlLiveOk++;
+                    }
+                }
+            }
+            if (fn == vp.fnSas11 && len >= 5) {
+                if (h.hasLastSasSig && h.lastSasSig != sig && h.frameChanged < 1000000) {
+                    h.frameChanged++;
+                }
+                h.lastSasSig = sig;
+                h.hasLastSasSig = true;
+                if (!nz) {
+                    h.sasZeroStreak++;
+                } else {
+                    h.sasZeroStreak = 0;
+                    int raw = (buf[off] & 0xFF) | ((buf[off + 1] & 0xFF) << 8);
+                    if ((raw & 0x8000) != 0) raw -= 0x10000;
+                    double deg = raw * 0.1 * vp.sasSign;
+                    boolean sigOk = vp.isLearned ? (Math.abs(deg) <= 720.0)
+                            : ((buf[off + 3] & 0xFF) == 0x07 && Math.abs(deg) <= 720.0);
+                    if (sigOk && h.sasLiveOk < 1000000) {
+                        h.sasLiveOk++;
+                    }
+                }
+            }
+            if (fn == vp.fnGear) {
+                int g = vp.decodeGear(fn, buf, off, len);
+                if (g == 0 || g == 5 || g == 6 || g == 7) {
+                    h.gearSeenMask |= (1 << g);
+                }
+            }
+        }
+        if (curIdx < 0) return;
+        ProfileHealth cur = candidates[curIdx];
+        boolean badGarbage = cur.whlBadStreak >= OdometryTracker.CAN_INCOMPAT_THRESHOLD;
+        boolean deadZero = cur.whlZeroStreak >= DEAD_ZERO_THRESHOLD
+                && cur.sasZeroStreak >= DEAD_ZERO_THRESHOLD;
+        if (!badGarbage && !deadZero) {
+            return;
+        }
+        int bestIdx = -1;
+        int bestScore = -1;
+        for (int i = 0; i < candidateCount; i++) {
+            if (i == curIdx) continue;
+            ProfileHealth h = candidates[i];
+            if (h.profile == null) continue;
+            if (h.whlLiveOk < MIN_CAND_LIVE_OK || h.sasLiveOk < MIN_CAND_LIVE_OK) continue;
+            if (!badGarbage && h.frameChanged < MIN_DEAD_SWITCH_CHANGES) continue;
+            int score = Math.min(h.whlLiveOk, 100) + Math.min(h.sasLiveOk, 100)
+                    + Integer.bitCount(h.gearSeenMask) * 8
+                    + (h.frameChanged >= MIN_DEAD_SWITCH_CHANGES ? 15 : 0);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx >= 0) {
+            switchProfileLocked(candidates[bestIdx].profile);
+        }
+    }
+
+    private static long packSig64(byte[] buf, int off, int len) {
+        long sig = 0L;
+        int lim = Math.min(len, 8);
+        for (int i = 0; i < lim; i++) {
+            sig = (sig << 8) | (buf[off + i] & 0xFFL);
+        }
+        return sig;
     }
 
     private static double decodeWhl(byte[] buf, int idx) {
@@ -291,7 +453,7 @@ public final class CanSignals implements HscanFramer.RecordListener {
                 fnSas, fnCounts[fnSas], fnNonZero[fnSas], sasMinDeg(), sasMaxDeg()));
         sb.append(String.format(Locale.US,
                 "%s(0x%02X):      count=%d nz=%d gears=",
-                (profile == VehicleProfile.NIRO_EV) ? "VCU1" : "GEAR",
+                (profile.id.equals("de22ev")) ? "VCU1" : "GEAR",
                 fnG, fnCounts[fnG], fnNonZero[fnG]));
         boolean anyGear = false;
         for (int g = 0; g < 16; g++) {

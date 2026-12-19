@@ -30,6 +30,9 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         public String captureMode = "vav_live_gl";
         public String previewSize = "default";
         public volatile VehicleProfile vehicleProfile = VehicleProfile.NIRO_EV;
+        public String canProfileMode = "auto";
+        public boolean canAutoDetect = true;
+        public VehicleProfile learnedCanProfile = null;
         public String layoutMode = "split_1140_640";
         public String overlayLayer = "rear_camera";
         public int cameraLatencyMs = 60;
@@ -143,7 +146,10 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         this.width = w > 0 ? w : 720;
         this.height = h > 0 ? h : 480;
         this.format = format;
-        this.signals = new CanSignals(cfg.vehicleProfile, true);
+        this.signals = new CanSignals(cfg.vehicleProfile, cfg.canAutoDetect);
+        if (cfg.learnedCanProfile != null) {
+            this.signals.setLearnedCandidate(cfg.learnedCanProfile);
+        }
         this.odometry.setVehicleProfile(cfg.vehicleProfile);
         this.odometry.configure(
                 cfg.effectiveSteerRatio,
@@ -465,7 +471,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                     if (rSt == RecordingPolicy.REC_STATE_RECORDING) hudSb.append("REC | ");
                     else if (rSt == RecordingPolicy.REC_STATE_SAVING) hudSb.append("SAVE | ");
                     else if (rSt == RecordingPolicy.REC_STATE_SAVED) hudSb.append("USB.. | ");
-                    hudSb.append("VAV 0.5.20 | A:");
+                    hudSb.append("VAV 0.5.21 | A:");
                     appendFixed(hudSb, perf.liveArrFps(), 0);
                     hudSb.append(" R:");
                     appendFixed(hudSb, perf.liveRenFps(), 0);
@@ -473,7 +479,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                          .append(" | CAN UNSUPPORTED (WHL ERR)");
                     return hudSb.toString();
                 }
-                hudSb.append("VAV 0.5.20 ").append(shortModeTag())
+                hudSb.append("VAV 0.5.21 ").append(shortModeTag())
                      .append(" | RX:").append(rxFrames)
                      .append(" SAVE:").append(savedFrames)
                      .append(" | CAN UNSUPPORTED (WHL ERR)");
@@ -487,7 +493,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                 if (rSt == RecordingPolicy.REC_STATE_RECORDING) hudSb.append("REC | ");
                 else if (rSt == RecordingPolicy.REC_STATE_SAVING) hudSb.append("SAVE | ");
                 else if (rSt == RecordingPolicy.REC_STATE_SAVED) hudSb.append("USB.. | ");
-                hudSb.append("VAV 0.5.20 | A:");
+                hudSb.append("VAV 0.5.21 | A:");
                 appendFixed(hudSb, perf.liveArrFps(), 0);
                 hudSb.append(" R:");
                 appendFixed(hudSb, perf.liveRenFps(), 0);
@@ -507,7 +513,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                 }
                 return hudSb.toString();
             }
-            hudSb.append("VAV 0.5.20 ").append(shortModeTag())
+            hudSb.append("VAV 0.5.21 ").append(shortModeTag())
                  .append(" | RX:").append(rxFrames)
                  .append(" SAVE:").append(savedFrames)
                  .append(" | G:");
@@ -747,6 +753,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
             if (hscan != null) {
                 hscan.setVehicleProfile(effProf);
             }
+            RearCameraHooks.notifyAutoProfileDetected(sigProf);
             addEvent("can_profile_switched=" + effProf.id + (effProf.isOverride ? "(override)" : ""));
         }
         odometry.onTelemetry(fn, s, tMs);
@@ -933,7 +940,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.20 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.21 Report ===\n");
         sb.append("vehicle_profile=").append(cfg.vehicleProfile.id)
                 .append(" (").append(cfg.vehicleProfile.displayName).append(")")
                 .append(" cal_override=").append(cfg.vehicleProfile.isOverride ? "active" : "none")

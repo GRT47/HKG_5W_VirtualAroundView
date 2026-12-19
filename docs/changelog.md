@@ -4,6 +4,21 @@
 
 # 버전별 변경 이력
 
+## v0.5.21 — 다중 차량 CAN 생존성 자동 감지(CN7 대응) & 가이드 CAN 학습 모드
+
+- **양방향 다중 프로파일 생존성 자동 감지 ([CanSignals.java](../vav-probe/src/dev/hkgvav/probe/CanSignals.java) + [VehicleProfile.java](../vav-probe/src/dev/hkgvav/probe/VehicleProfile.java) + [CanProfileStore.java](../vav-probe/src/dev/hkgvav/probe/CanProfileStore.java))**:
+  - 기존 단방향(`NIRO_EV → IKPE2`) 이상값 감지에서 놓치던 **완전 `0x00` 채널(`nz=0`)** 패턴(이슈 #4 아반떼 CN7 `tcc897x`의 `0x29`/`0x46` 무응답 + `0x6E`/`0x53`/`0x5E` 활성 버스)을 감지하도록 개선했습니다 (`whlZeroStreak >= 10 && sasZeroStreak >= 10` + 후보 `whlLiveOk >= 3`, `sasLiveOk >= 3`, `frameChanged >= 2`).
+  - `DE22EV` / `IKPE2` / 저장된 `learned` 프로파일 간 양방향 자동 전환 및 `auto_can_profile.json` 영속화를 지원하며, 실제 CN7 `hscan.bin` 리플레이(`912`패킷, `bad=0`)에서 `de22ev → ikpe2` 전환 및 `WHL 0x6E` / `SAS 0x53` / `GEAR 0x5E (0,5,6,7,14)` 디코딩을 확인했습니다.
+- **신규 차종용 10단계 가이드 CAN 학습 모드 ([CanLearner.java](../vav-probe/src/dev/hkgvav/probe/CanLearner.java) + [HscanTelemetry.java](../vav-probe/src/dev/hkgvav/probe/HscanTelemetry.java) + [RearCameraHooks.java](../vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java))**:
+  - 정차 단계(`P→R→N→D→P` 변속으로 `fnGear`·`byte`·`bitShift`·`P/R/N/D` 코드 탐색, 핸들 `정중앙→좌→우`로 `fnSas11`·`sasSign` 극성 탐색) → 저속 이동 단계(전진·후진 2~3m 후 정지로 `fnWhlSpd11` 탐색) 순으로 미지 `hscan_mux` 맵을 자동 추출·저장합니다.
+  - 학습 중 후진(`R`) 카메라 화면으로 전환되어도 상단 플로팅 배너(`ReadyBanner`) 안내가 유지되도록 `dismiss()` 가드를 적용했으며, 콜드 부팅 시 잔류 `can_learn_mode=true`로는 자동 시작되지 않고 새 `OFF→ON` 전환에서만 시작됩니다.
+- **대시보드 설정 2종 추가 (`24 → 26`개) & 안전 주의 팝업 ([settings.json](../vav-probe/settings.json) + [DashboardModel.java](../vav-probe/app/java/dev/hkgvav/dashboard/DashboardModel.java) + [DashboardActivity.java](../vav-probe/app/java/dev/hkgvav/dashboard/DashboardActivity.java))**:
+  - `can_profile_mode`(기본 `auto`: 자동 / DE22EV / IKPE2 / 학습값) 및 `can_learn_mode`(기본 `false`) 추가, 좌측 상태 레일에 `CAN 프로파일` 카드 추가.
+  - `CAN 학습 모드` 시작 전 **전·후진 2~3m 이상 이동 가능한 안전 평지 주의 팝업**을 먼저 표시하고, 완료(`DONE`) 시 자동으로 `can_learn_mode=false`, `can_profile_mode=learned`로 저장합니다.
+  - `HostTests`: `DashboardModel parity (26/26)`, `multi-profile auto-detect & CanLearner` (CN7 dead-zero, 역방향 복구, 정적 오탐 방지, 수동 고정, 미지 3차종 `SAS` 반전·커스텀 기어 코드 학습, JSON 왕복) 추가.
+
+---
+
 ## v0.5.20 — `VAVBG_FS` 셰이더 변수 중복(`sD2`) 핫픽스 & 호스트 GLSL 정적 검증 추가
 
 - **Mali-400 `VAVBG_FS` 컴파일 오류 수정 ([VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](../tools/cal_studio.py))**:

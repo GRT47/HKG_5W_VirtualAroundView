@@ -38,11 +38,21 @@ public final class RearCameraHooks {
     public static final String DEFAULT_CAPTURE_MODE = "vav_live_gl";
     private static final String CAMERA_ACTIVE_FLAG = ProbeSession.ROOT_DIR + "/.camera_active";
     private static final File AUTO_CAL_FILE = new File(ProbeSession.ROOT_DIR, "auto_cal.txt");
+    private static final File AUTO_CAN_PROFILE_FILE = new File(CanProfileStore.PROFILE_FILE_PATH);
+    private static final File CAN_LEARN_STATUS_FILE = new File(CanProfileStore.LEARN_STATUS_PATH);
+    private static final long CAN_LEARN_POLL_MS = 500L;
+    private static final long CAN_LEARN_BANNER_MS = 65000L;
     private static final OnlineSteerCalibrator AUTO_CAL = new OnlineSteerCalibrator();
     private static final CanSignals BG_CAL_SIGNALS = new CanSignals(VehicleProfile.NIRO_EV, true);
     private static volatile VehicleProfile activeProfile = VehicleProfile.NIRO_EV;
+    private static volatile VehicleProfile learnedCanProfile;
     private static volatile String lastCalOverrideSig = "";
     private static volatile long lastAutoCalSaveMs = 0L;
+    private static volatile boolean lastCanLearnSetting;
+    private static volatile CanLearner activeLearner;
+    private static volatile String lastLearnStatusWritten = "";
+    private static volatile String lastLearnBannerText = "";
+    private static volatile boolean reverseUiOpen;
     private static final long GEAR_R_OVERLAY_DEBOUNCE_MS = 150L;
     private static final long PREOPEN_HSCAN_GUARD_MS = 3500L;
     private static final long COLD_BOOT_PREWARM_DELAY_MS = 500L;
@@ -136,11 +146,34 @@ public final class RearCameraHooks {
         syncFileLogging(mod);
         setCameraActiveFlag(false);
         final VehicleProfile detectedProfile = SystemInspector.detectVehicleProfile();
-        activeProfile = detectedProfile;
-        BG_CAL_SIGNALS.setProfile(detectedProfile);
-        AUTO_CAL.setVehicleProfile(detectedProfile);
-        logBoot("RearCameraHooks.install v0.5.20 in " + app.packageName + " (" + app.processName
-                + ") profile=" + detectedProfile.id
+        final String canMode = normalizeCanProfileMode(mod.settingString("can_profile_mode", "auto"));
+        final CanProfileStore.StoredCanProfile stored = CanProfileStore.load(AUTO_CAN_PROFILE_FILE);
+        VehicleProfile initialProfile = detectedProfile;
+        if (stored != null) {
+            VehicleProfile resolved = stored.resolve(detectedProfile);
+            if (resolved.isLearned) {
+                learnedCanProfile = resolved;
+                BG_CAL_SIGNALS.setLearnedCandidate(resolved);
+            }
+            if ("auto".equals(canMode) || ("learned".equals(canMode) && resolved.isLearned)) {
+                initialProfile = resolved;
+            }
+        }
+        if ("de22ev".equals(canMode)) {
+            initialProfile = VehicleProfile.NIRO_EV;
+        } else if ("ikpe2".equals(canMode)) {
+            initialProfile = VehicleProfile.IKPE2;
+        }
+        final boolean autoEnabled = "auto".equals(canMode);
+        activeProfile = initialProfile;
+        BG_CAL_SIGNALS.setAutoDetect(autoEnabled);
+        BG_CAL_SIGNALS.setProfile(initialProfile);
+        AUTO_CAL.setVehicleProfile(initialProfile);
+        lastCanLearnSetting = mod.settingBoolean("can_learn_mode", false);
+        logBoot("RearCameraHooks.install v0.5.21 in " + app.packageName + " (" + app.processName
+                + ") profile=" + initialProfile.id
+                + " canMode=" + canMode
+                + (stored != null ? (" stored=" + stored.source + ":" + stored.profileId) : "")
                 + " up=" + SystemClock.uptimeMillis()
                 + " boot=" + SystemInspector.getProp("sys.boot_completed")
                 + " handover=" + SystemInspector.queryHandoverCompleted(app.context));
@@ -166,6 +199,7 @@ public final class RearCameraHooks {
                             curHs.setVehicleProfile(sigProf);
                         }
                         bgInvalidWhlStreak = 0;
+                        saveCanProfileAsync(sigProf, sigProf.isLearned ? "learned" : "auto");
                         logBoot("auto-detected HSCAN vehicle profile=" + sigProf.id);
                     }
                     if (fn == CanSignals.FN_WHL_SPD11) {
@@ -185,7 +219,7 @@ public final class RearCameraHooks {
                 }
             });
             HscanTelemetry hs = new HscanTelemetry();
-            hs.setVehicleProfile(detectedProfile);
+            hs.setVehicleProfile(initialProfile);
             hs.setBackgroundListener(BG_CAL_SIGNALS);
             hs.setGearTransitionListener(new HscanTelemetry.GearTransitionListener() {
                 @Override
@@ -226,8 +260,211 @@ public final class RearCameraHooks {
         modCtx = mod;
         syncFileLogging(mod);
         if (!mod.enabled()) {
+            cancelCanLearn("모드가 비활성화되어 학습이 중단되었습니다.");
             stopEverything("mod_disabled", false);
+            return;
         }
+        applyCanProfileMode(mod);
+        boolean reqLearn = mod.settingBoolean("can_learn_mode", false);
+        if (reqLearn && !lastCanLearnSetting) {
+            startCanLearn();
+        } else if (!reqLearn && lastCanLearnSetting) {
+            cancelCanLearn("사용자가 학습을 취소했습니다.");
+        }
+        lastCanLearnSetting = reqLearn;
+    }
+
+    public static void notifyAutoProfileDetected(VehicleProfile vp) {
+        if (vp == null) return;
+        VehicleProfile prev = activeProfile;
+        if (prev != null && prev.id.equals(vp.id)) {
+            return;
+        }
+        activeProfile = vp;
+        BG_CAL_SIGNALS.setProfile(vp);
+        AUTO_CAL.setVehicleProfile(vp);
+        HscanTelemetry hs = sharedHscan;
+        if (hs != null) {
+            hs.setVehicleProfile(vp);
+        }
+        saveCanProfileAsync(vp, vp.isLearned ? "learned" : "auto");
+        logBoot("session auto-detected HSCAN vehicle profile=" + vp.id);
+    }
+
+    private static String normalizeCanProfileMode(String raw) {
+        if (raw == null) return "auto";
+        String m = raw.trim().toLowerCase(Locale.US);
+        if ("de22ev".equals(m) || "ikpe2".equals(m) || "learned".equals(m)) {
+            return m;
+        }
+        return "auto";
+    }
+
+    private static void applyCanProfileMode(ModContext mod) {
+        if (mod == null) return;
+        String mode = normalizeCanProfileMode(mod.settingString("can_profile_mode", "auto"));
+        VehicleProfile target = activeProfile != null ? activeProfile : SystemInspector.detectVehicleProfile();
+        boolean autoEn = false;
+        if ("auto".equals(mode)) {
+            autoEn = true;
+        } else if ("de22ev".equals(mode)) {
+            target = VehicleProfile.NIRO_EV;
+        } else if ("ikpe2".equals(mode)) {
+            target = VehicleProfile.IKPE2;
+        } else if ("learned".equals(mode)) {
+            VehicleProfile lp = learnedCanProfile;
+            if (lp == null) {
+                CanProfileStore.StoredCanProfile sp = CanProfileStore.load(AUTO_CAN_PROFILE_FILE);
+                if (sp != null) {
+                    VehicleProfile res = sp.resolve(SystemInspector.detectVehicleProfile());
+                    if (res.isLearned) {
+                        lp = res;
+                        learnedCanProfile = res;
+                        BG_CAL_SIGNALS.setLearnedCandidate(res);
+                    }
+                }
+            }
+            if (lp != null) {
+                target = lp;
+            } else {
+                logBoot("can_profile_mode=learned requested but no learned profile saved; keeping " + target.id);
+            }
+        }
+        BG_CAL_SIGNALS.setAutoDetect(autoEn);
+        if (target != null && (activeProfile == null || !target.id.equals(activeProfile.id))) {
+            activeProfile = target;
+            BG_CAL_SIGNALS.setProfile(target);
+            AUTO_CAL.setVehicleProfile(target);
+            HscanTelemetry hs = sharedHscan;
+            if (hs != null) {
+                hs.setVehicleProfile(target);
+            }
+            logBoot("can_profile_mode applied=" + mode + " profile=" + target.id + " autoDetect=" + autoEn);
+        }
+    }
+
+    private static void saveCanProfileAsync(final VehicleProfile vp, final String source) {
+        if (vp == null) return;
+        final long nowMs = System.currentTimeMillis();
+        FLAG_EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                CanProfileStore.StoredCanProfile sp =
+                        CanProfileStore.StoredCanProfile.fromProfile(vp, source, nowMs);
+                if (CanProfileStore.save(AUTO_CAN_PROFILE_FILE, sp)) {
+                    logBoot("saved auto_can_profile.json source=" + source + " id=" + vp.id);
+                }
+            }
+        });
+    }
+
+    private static boolean isCanLearning() {
+        CanLearner l = activeLearner;
+        return l != null && l.isActive();
+    }
+
+    private static final Runnable CAN_LEARN_POLL = new Runnable() {
+        @Override
+        public void run() {
+            CanLearner l = activeLearner;
+            if (l == null) return;
+            long nowMs = SystemClock.uptimeMillis();
+            boolean revNow = reverseUiOpen || (activeSession != null);
+            l.tick(nowMs, revNow);
+            String kv = l.statusKeyValue();
+            if (!kv.equals(lastLearnStatusWritten)) {
+                lastLearnStatusWritten = kv;
+                final String payload = kv;
+                FLAG_EXECUTOR.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        CanProfileStore.writeStatus(CAN_LEARN_STATUS_FILE, payload);
+                    }
+                });
+            }
+            String banner = l.bannerText();
+            Context ctx = loadedApp != null ? loadedApp.context : null;
+            if (l.isDone()) {
+                HscanTelemetry hs = sharedHscan;
+                if (hs != null) hs.setLearnListener(null);
+                activeLearner = null;
+                VehicleProfile base = SystemInspector.detectVehicleProfile();
+                VehicleProfile learned = l.buildLearnedProfile(base);
+                CanProfileStore.StoredCanProfile sp = l.toStoredProfile(System.currentTimeMillis());
+                if (learned != null && sp != null) {
+                    learnedCanProfile = learned;
+                    activeProfile = learned;
+                    BG_CAL_SIGNALS.setLearnedCandidate(learned);
+                    BG_CAL_SIGNALS.setAutoDetect(false);
+                    BG_CAL_SIGNALS.setProfile(learned);
+                    AUTO_CAL.setVehicleProfile(learned);
+                    if (hs != null) hs.setVehicleProfile(learned);
+                    final CanProfileStore.StoredCanProfile toSave = sp;
+                    FLAG_EXECUTOR.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            CanProfileStore.save(AUTO_CAN_PROFILE_FILE, toSave);
+                        }
+                    });
+                    logBoot("CAN learn DONE: " + learned.displayName);
+                }
+                lastLearnBannerText = "";
+                if (ctx != null && banner.length() > 0) {
+                    ReadyBanner.show(ctx, banner, ReadyBanner.ACCENT_SAVED, 5000L);
+                }
+                return;
+            }
+            if (l.isFailed()) {
+                HscanTelemetry hs = sharedHscan;
+                if (hs != null) hs.setLearnListener(null);
+                activeLearner = null;
+                lastLearnBannerText = "";
+                logBoot("CAN learn FAILED: " + l.failReason());
+                if (ctx != null && banner.length() > 0) {
+                    ReadyBanner.show(ctx, banner, ReadyBanner.ACCENT_ERROR, 5000L);
+                }
+                return;
+            }
+            if (ctx != null && banner.length() > 0 && !banner.equals(lastLearnBannerText)) {
+                lastLearnBannerText = banner;
+                ReadyBanner.show(ctx, banner, ReadyBanner.ACCENT_SAVING, CAN_LEARN_BANNER_MS);
+            }
+            MAIN_HANDLER.postDelayed(this, CAN_LEARN_POLL_MS);
+        }
+    };
+
+    private static void startCanLearn() {
+        HscanTelemetry hs = sharedHscan;
+        if (hs == null) {
+            logBoot("CAN learn aborted: sharedHscan is null");
+            final String err = "state=FAILED\nstep=12\nprogress=0/" + CanLearner.TOTAL_STEPS
+                    + "\nmessage=HSCAN 소켓이 아직 준비되지 않았습니다.\ngear=pending\nsas=pending\nwhl=pending\n";
+            lastLearnStatusWritten = err;
+            FLAG_EXECUTOR.execute(new Runnable() {
+                @Override
+                public void run() {
+                    CanProfileStore.writeStatus(CAN_LEARN_STATUS_FILE, err);
+                }
+            });
+            return;
+        }
+        CanLearner l = new CanLearner();
+        l.start(SystemClock.uptimeMillis());
+        activeLearner = l;
+        lastLearnStatusWritten = "";
+        lastLearnBannerText = "";
+        hs.setLearnListener(l);
+        logBoot("CAN learn STARTED");
+        MAIN_HANDLER.removeCallbacks(CAN_LEARN_POLL);
+        MAIN_HANDLER.post(CAN_LEARN_POLL);
+    }
+
+    private static void cancelCanLearn(String reason) {
+        CanLearner l = activeLearner;
+        if (l == null) return;
+        l.cancel(reason);
+        MAIN_HANDLER.removeCallbacks(CAN_LEARN_POLL);
+        MAIN_HANDLER.post(CAN_LEARN_POLL);
     }
 
     private static void syncFileLogging(ModContext mod) {
@@ -244,6 +481,7 @@ public final class RearCameraHooks {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
                 stockOpenSeen = true;
                 handoverConfirmed = true;
+                reverseUiOpen = true;
                 pendingOpenInMs = SystemClock.uptimeMillis();
                 try {
                     RearCamera adopted = adoptGearRPreOpenAtOpen(pendingOpenInMs);
@@ -1021,7 +1259,7 @@ public final class RearCameraHooks {
         if (!DEFAULT_CAPTURE_MODE.equals(cfg.captureMode) || cfg.forceFallbackTest) return;
 
         setCameraActiveFlag(true);
-        ReadyBanner.dismiss();
+        if (!isCanLearning()) ReadyBanner.dismiss();
         int[] sz = resolveCaptureSize(cfg, true);
         final ProbeSession sess;
         try {
@@ -1118,7 +1356,7 @@ public final class RearCameraHooks {
         if (!DEFAULT_CAPTURE_MODE.equals(cfg.captureMode)) return false;
 
         setCameraActiveFlag(true);
-        ReadyBanner.dismiss();
+        if (!isCanLearning()) ReadyBanner.dismiss();
         int[] sz = resolveCaptureSize(cfg, true);
         final ProbeSession sess;
         try {
@@ -1183,7 +1421,7 @@ public final class RearCameraHooks {
         Context ctx = loadedApp != null ? loadedApp.context : null;
         final ProbeSession.Config cfg = readConfig(mod);
         setCameraActiveFlag(true);
-        ReadyBanner.dismiss();
+        if (!isCanLearning()) ReadyBanner.dismiss();
         final boolean liveMode = DEFAULT_CAPTURE_MODE.equals(cfg.captureMode);
 
         int[] sz = resolveCaptureSize(cfg, liveMode);
@@ -1457,7 +1695,8 @@ public final class RearCameraHooks {
     }
 
     private static synchronized void stopEverything(String reason, boolean keepPendingIdOpen) {
-        ReadyBanner.dismiss();
+        reverseUiOpen = false;
+        if (!isCanLearning()) ReadyBanner.dismiss();
         RearCamera oldGl = glRearCam;
         glRearCam = null;
         if (oldGl != null) {
@@ -1548,6 +1787,9 @@ public final class RearCameraHooks {
             lastCalOverrideSig = "";
         }
         cfg.vehicleProfile = vp;
+        cfg.canProfileMode = normalizeCanProfileMode(mod.settingString("can_profile_mode", "auto"));
+        cfg.canAutoDetect = "auto".equals(cfg.canProfileMode);
+        cfg.learnedCanProfile = learnedCanProfile;
         cfg.captureMode = mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE);
         cfg.previewSize = mod.settingString("preview_size", "default");
         cfg.layoutMode = mod.settingString("layout_mode", "split_1140_640");

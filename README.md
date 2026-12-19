@@ -1,4 +1,4 @@
-# HKG Virtual Around View (`vav-probe` v0.5.20)
+# HKG Virtual Around View (`vav-probe` v0.5.21)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
@@ -11,9 +11,9 @@
 | 페이지 | 내용 |
 |---|---|
 | [설치 · 빌드 · PC 도구](docs/install.md) | HMG-API / NEMESIS USB 설치, PowerShell 빌드, 오프라인 분석 도구 |
-| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 24개 옵션 안내 |
+| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 26개 옵션 안내 |
 | [시뮬레이션 및 실차 검증](docs/simulation.md) | `v0.5.17/v0.5.18` 전·후 비교, `v0.5.12` 튜닝 분석, `v0.5.9` vs `v0.5.10` 실차 비교, BEV 모자이크·캘리브레이션 결과 |
-| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.20` 상세 변경사항 및 실차 성능 지표 |
+| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.21` 상세 변경사항 및 실차 성능 지표 |
 
 ---
 
@@ -33,8 +33,14 @@
 
 ---
 
-## 최신 버전 하이라이트 (`v0.5.20`)
+## 최신 버전 하이라이트 (`v0.5.21`)
 
+- **다중 차량 CAN 자동 감지 개선 & 아반떼 CN7(2020) 대응 (`v0.5.21`, [CanSignals](vav-probe/src/dev/hkgvav/probe/CanSignals.java) + [VehicleProfile](vav-probe/src/dev/hkgvav/probe/VehicleProfile.java) + [CanProfileStore](vav-probe/src/dev/hkgvav/probe/CanProfileStore.java))**:
+  - 기존 `NIRO_EV → IKPE2` 단방향·이상값(`whlBadStreak`) 전용 자동 감지가 아반떼 CN7(`tcc897x`이나 `IKPE2` CAN 맵 `0x6E`/`0x53`/`0x5E` 사용, `0x29`/`0x46` 전부 `0x00`)에서 전환되지 않던 이슈(#4)를 해결했습니다.
+  - 생존성(`whlZeroStreak`/`sasZeroStreak`)과 롤링 변화(`frameChanged`), `SAS b[3]==0x07` 시그니처를 기반으로 `DE22EV`/`IKPE2`/저장된 `learned` 프로파일을 양방향 자동 감지하고 `auto_can_profile.json`에 영속화합니다 (실제 CN7 `hscan.bin` 리플레이 `de22ev → ikpe2`, `bad=0`, `GEAR=0,5,6,7,14` 검증 완료).
+- **신규 차종용 가이드 `CAN 학습 모드` & 대시보드 설정 추가 (`v0.5.21`, [CanLearner](vav-probe/src/dev/hkgvav/probe/CanLearner.java) + [DashboardActivity](vav-probe/app/java/dev/hkgvav/dashboard/DashboardActivity.java) + [settings.json](vav-probe/settings.json))**:
+  - 대시보드 `핵심 · 보정` 탭에 **`차량 CAN 자동 감지` (`can_profile_mode`: 자동 / DE22EV / IKPE2 / 학습값)** 및 **`CAN 학습 모드` (`can_learn_mode`, 기본 `false`)** 를 추가했습니다 (`26`개 설정).
+  - 학습 시작 전 **전·후진 2~3m 이상 이동 가능한 안전 평지 주의 팝업**을 먼저 표시하며, 확인 후 정차(`P→R→N→D→P`, 핸들 정중앙/좌/우) → 저속 이동(전진/후진 2~3m 후 정지) 10단계를 상단 플로팅 배너(`R` 화면 유지)와 실시간 진행 창으로 안내해 기어 맵·`SAS` 극성(`sasSign`)·`WHL_SPD11`을 자동 학습·저장합니다.
 - **Mali-400 `VAVBG_FS` 셰이더 변수 중복(`sD2`) 핫픽스 & 호스트 GLSL 정적 검증 (`v0.5.20`, [VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [HostTests](tests/dev/hkgvav/probe/HostTests.java))**:
   - `v0.5.19` 실차 검증에서 발견된 `FS_VAV_BG` 2링 대각 샘플 변수명 중복(`sD2` 재선언으로 순정 화면 안전 폴백)을 수정하고, `HostTests`에 전 셰이더(`VS_*`/`FS_*`) 중괄호·스코프별 중복 선언 정적 검증(`GLSL shader sanity`)을 영구 추가했습니다. 실차 `DE22EV` 확인 결과 `CameraType=0: CVBS direct`, `RvmGuideLineState=0x00 (Not used)` 및 USB `2.5s` 동기화 검증이 완료되어 임시 `hide_pgs_test` 테스트 옵션은 완전히 제거했습니다 (`cal_studio.py` 동일 동기화).
 - **PGS 주차 가이드선 드롭섀도 차단 & BEV 내부 절단틈 보간 (`v0.5.19 / v0.5.20`, [VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](tools/cal_studio.py))**:
