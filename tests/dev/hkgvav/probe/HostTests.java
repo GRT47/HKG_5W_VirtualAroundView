@@ -210,6 +210,7 @@ public final class HostTests {
         testCalibrationOverride();
         testDashboardModelParity();
         testMultiProfileAutoDetectAndCanLearner();
+        testV0522Regressions();
         testGlslShaderSanity();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
@@ -1542,6 +1543,43 @@ public final class HostTests {
                 "parseAutoCalSummary: " + parsed);
         check(DashboardModel.parseAutoCalSummary(null).contains("없음"), "null auto_cal summary");
         System.out.println("HostTests: DashboardModel parity (26/26 settings) OK");
+    }
+
+    private static void testV0522Regressions() throws Exception {
+        String glSrc = readTextUtf8(new File("vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java"));
+        check(!glSrc.contains("isRB("), "VavGlRenderer no longer uses broad isRB()");
+        check(glSrc.contains("bool isBL(") && glSrc.contains("bool isRD(") && glSrc.contains("rSolid"),
+                "VavGlRenderer splits isBL/isRD with rSolid red-floor guard");
+
+        String hooksSrc = readTextUtf8(new File("vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java"));
+        check(hooksSrc.contains("if (!installed || mod == null)"),
+                "RearCameraHooks.onConfigOrEnableChanged ignores non-installed processes");
+        check(!hooksSrc.contains("gear_r_preopen_overlay_attached"),
+                "gear_r_preopen does not flash overlay before stock RearCamera.open()");
+
+        String hsSrc = readTextUtf8(new File("vav-probe/src/dev/hkgvav/probe/HscanTelemetry.java"));
+        check(hsSrc.contains("GEAR_R_DEBOUNCE_SAMPLES") && hsSrc.contains("watcherGearRStreak"),
+                "HscanTelemetry debounces gear==7 transitions and resets on reconnect");
+
+        String studioSrc = readTextUtf8(new File("tools/cal_studio.py"));
+        check(!studioSrc.contains("isRB("), "cal_studio.py has no leftover isRB() references");
+        System.out.println("HostTests: v0.5.22 CN7/red-floor/preopen regressions OK");
+    }
+
+    private static String readTextUtf8(File f) throws Exception {
+        byte[] raw = new byte[(int) f.length()];
+        FileInputStream fis = new FileInputStream(f);
+        try {
+            int off = 0;
+            while (off < raw.length) {
+                int r = fis.read(raw, off, raw.length - off);
+                if (r < 0) break;
+                off += r;
+            }
+        } finally {
+            fis.close();
+        }
+        return new String(raw, "UTF-8");
     }
 
     private static void testMultiProfileAutoDetectAndCanLearner() {

@@ -1,4 +1,4 @@
-# HKG Virtual Around View (`vav-probe` v0.5.21)
+# HKG Virtual Around View (`vav-probe` v0.5.22)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
@@ -13,7 +13,7 @@
 | [설치 · 빌드 · PC 도구](docs/install.md) | HMG-API / NEMESIS USB 설치, PowerShell 빌드, 오프라인 분석 도구 |
 | [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 26개 옵션 안내 |
 | [시뮬레이션 및 실차 검증](docs/simulation.md) | `v0.5.17/v0.5.18` 전·후 비교, `v0.5.12` 튜닝 분석, `v0.5.9` vs `v0.5.10` 실차 비교, BEV 모자이크·캘리브레이션 결과 |
-| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.21` 상세 변경사항 및 실차 성능 지표 |
+| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.22` 상세 변경사항 및 실차 성능 지표 |
 
 ---
 
@@ -33,8 +33,13 @@
 
 ---
 
-## 최신 버전 하이라이트 (`v0.5.21`)
+## 최신 버전 하이라이트 (`v0.5.22`)
 
+- **CAN 학습 모드 멀티 프로세스 오염 수정 & `gear_r_preopen` 내비 깜빡임 차단 (`v0.5.22`, [RearCameraHooks](vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java) + [HscanTelemetry](vav-probe/src/dev/hkgvav/probe/HscanTelemetry.java))**:
+  - `onConfigOrEnableChanged()`에 `if (!installed || mod == null) return;` 가드를 추가해 `rearcamera` 외 프로세스가 `can_learn_status.txt`를 `HSCAN 소켓 미준비`로 덮어쓰며 학습을 중단시키던 이슈(#4)를 수정했습니다.
+  - `gear_r_preopen`에서 순정 `RearCamera.open()` 확인(`stockAdopted`) 전에 `1780x720` 오버레이(`ty=2045`)와 `SplitScreenGuard`를 먼저 띄우던 경로를 제거하고, `HscanTelemetry`에 `gear==7` 2연속 디바운스 및 재연결 시 기어 상태 초기화를 추가해 내비 사용 중 화면 깜빡임을 원천 차단했습니다.
+- **빨간색/벽돌색 주차칸 바닥 검은 깨짐 수정 (`v0.5.22`, [VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](tools/cal_studio.py))**:
+  - 기존 `isRB()` 적색 조건이 넓은 빨간 에폭시 주차칸 바닥까지 PGS 유도선으로 오인해 검은 구멍으로 날리던 문제를(`v5@32s` 기준 `82.6%` 삭제), `isBL`/`isRD` 분리 및 넓은 단색 영역(`rSolid`, 4대각 `2.4x` 중 3개 이상) 보존 가드로 해결했습니다 (실제 얇은 적색 PGS 유도선은 `100%` 계속 차단, 주차칸 바닥 삭제율 `82.6% → 10.2%`).
 - **다중 차량 CAN 자동 감지 개선 & 아반떼 CN7(2020) 대응 (`v0.5.21`, [CanSignals](vav-probe/src/dev/hkgvav/probe/CanSignals.java) + [VehicleProfile](vav-probe/src/dev/hkgvav/probe/VehicleProfile.java) + [CanProfileStore](vav-probe/src/dev/hkgvav/probe/CanProfileStore.java))**:
   - 기존 `NIRO_EV → IKPE2` 단방향·이상값(`whlBadStreak`) 전용 자동 감지가 아반떼 CN7(`tcc897x`이나 `IKPE2` CAN 맵 `0x6E`/`0x53`/`0x5E` 사용, `0x29`/`0x46` 전부 `0x00`)에서 전환되지 않던 이슈(#4)를 해결했습니다.
   - 생존성(`whlZeroStreak`/`sasZeroStreak`)과 롤링 변화(`frameChanged`), `SAS b[3]==0x07` 시그니처를 기반으로 `DE22EV`/`IKPE2`/저장된 `learned` 프로파일을 양방향 자동 감지하고 `auto_can_profile.json`에 영속화합니다 (실제 CN7 `hscan.bin` 리플레이 `de22ev → ikpe2`, `bad=0`, `GEAR=0,5,6,7,14` 검증 완료).

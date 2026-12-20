@@ -35,7 +35,10 @@ public final class HscanTelemetry implements Runnable {
     private volatile long bytesRead;
     private volatile long lastDataMs;
     private volatile String lastError = "";
+    private static final int GEAR_R_DEBOUNCE_SAMPLES = 2;
     private volatile int lastWatcherGear = -1;
+    private int watcherGearRStreak;
+    private boolean watcherGearRConfirmed;
     private volatile VehicleProfile vehicleProfile = VehicleProfile.NIRO_EV;
     private Thread thread;
 
@@ -51,11 +54,26 @@ public final class HscanTelemetry implements Runnable {
                 int gear = vehicleProfile.decodeGear(fn & 0xFF, buf, off, len);
                 if (gear >= 0) {
                     int prev = lastWatcherGear;
-                    if (gear != prev) {
+                    if (gear == 7) {
+                        watcherGearRStreak++;
                         lastWatcherGear = gear;
-                        GearTransitionListener gl = gearListener;
-                        if (gl != null) {
-                            gl.onGearChanged(prev, gear, tMs);
+                        if (!watcherGearRConfirmed && watcherGearRStreak >= GEAR_R_DEBOUNCE_SAMPLES) {
+                            watcherGearRConfirmed = true;
+                            GearTransitionListener gl = gearListener;
+                            if (gl != null) {
+                                gl.onGearChanged(prev == 7 ? -1 : prev, 7, tMs);
+                            }
+                        }
+                    } else {
+                        watcherGearRStreak = 0;
+                        if (gear != prev || watcherGearRConfirmed) {
+                            boolean wasR = watcherGearRConfirmed;
+                            watcherGearRConfirmed = false;
+                            lastWatcherGear = gear;
+                            GearTransitionListener gl = gearListener;
+                            if (gl != null) {
+                                gl.onGearChanged(wasR ? 7 : prev, gear, tMs);
+                            }
                         }
                     }
                 }
@@ -159,6 +177,9 @@ public final class HscanTelemetry implements Runnable {
                 connects++;
                 backoffMs = 500;
                 lastDataMs = SystemClock.uptimeMillis();
+                lastWatcherGear = -1;
+                watcherGearRStreak = 0;
+                watcherGearRConfirmed = false;
                 synchronized (lock) {
                     framer.reset();
                 }

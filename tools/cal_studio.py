@@ -2861,10 +2861,11 @@ uniform float uEnhance;
 uniform float uCur[16];
 uniform float uDef[16];
 
-bool isRB(vec3 c) {
-  bool bl = (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);
-  bool rd = (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
-  return bl || rd;
+bool isBL(vec3 c) {
+  return (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);
+}
+bool isRD(vec3 c) {
+  return (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
 }
 bool isYL(vec3 c) {
   float rg = c.r - c.g;
@@ -2931,8 +2932,19 @@ vec4 evalParam(float p[16], float vx, float vy) {
     vec3 s6 = texture(uCamTex, uv + dx).rgb;
     vec3 s7 = texture(uCamTex, uv - dy).rgb;
     vec3 s8 = texture(uCamTex, uv + dy).rgb;
-    if (isRB(c0) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)
-        || isRB(s5) || isRB(s6) || isRB(s7) || isRB(s8)) return vec4(0.0);
+    if (isBL(c0) || isBL(s1) || isBL(s2) || isBL(s3) || isBL(s4)
+        || isBL(s5) || isBL(s6) || isBL(s7) || isBL(s8)) return vec4(0.0);
+    bool rAny = isRD(c0) || isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)
+        || isRD(s5) || isRD(s6) || isRD(s7) || isRD(s8);
+    if (rAny) {
+      vec2 rw1 = d1 * 2.4, rw2 = d2 * 2.4;
+      float rCnt = 0.0;
+      if (isRD(texture(uCamTex, uv - rw1).rgb)) rCnt += 1.0;
+      if (isRD(texture(uCamTex, uv + rw1).rgb)) rCnt += 1.0;
+      if (isRD(texture(uCamTex, uv - rw2).rgb)) rCnt += 1.0;
+      if (isRD(texture(uCamTex, uv + rw2).rgb)) rCnt += 1.0;
+      if (rCnt < 3.0) return vec4(0.0);
+    }
     bool yAny = isYL(c0) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4)
         || isYL(s5) || isYL(s6) || isYL(s7) || isYL(s8);
     if (yAny) {
@@ -3020,10 +3032,11 @@ uniform sampler2D sCam;
 uniform float uPgsMask;
 uniform float uPremulOut;
 uniform float uZLockMode;
-bool isRB(vec3 c) {
-  bool bl = (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);
-  bool rd = (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
-  return bl || rd;
+bool isBL(vec3 c) {
+  return (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);
+}
+bool isRD(vec3 c) {
+  return (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
 }
 bool isYL(vec3 c) {
   float rg = c.r - c.g;
@@ -3049,8 +3062,23 @@ void main() {
     vec3 s6 = texture(sCam, vCamUv + dx).rgb;
     vec3 s7 = texture(sCam, vCamUv - dy).rgb;
     vec3 s8 = texture(sCam, vCamUv + dy).rgb;
-    pgsHit = isRB(c0.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)
-        || isRB(s5) || isRB(s6) || isRB(s7) || isRB(s8);
+    pgsHit = isBL(c0.rgb) || isBL(s1) || isBL(s2) || isBL(s3) || isBL(s4)
+        || isBL(s5) || isBL(s6) || isBL(s7) || isBL(s8);
+    bool rSolid = false;
+    if (!pgsHit) {
+      bool rAny = isRD(c0.rgb) || isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)
+          || isRD(s5) || isRD(s6) || isRD(s7) || isRD(s8);
+      if (rAny) {
+        vec2 rw1 = d1 * 2.4, rw2 = d2 * 2.4;
+        float rCnt = 0.0;
+        if (isRD(texture(sCam, vCamUv - rw1).rgb)) rCnt += 1.0;
+        if (isRD(texture(sCam, vCamUv + rw1).rgb)) rCnt += 1.0;
+        if (isRD(texture(sCam, vCamUv - rw2).rgb)) rCnt += 1.0;
+        if (isRD(texture(sCam, vCamUv + rw2).rgb)) rCnt += 1.0;
+        rSolid = (rCnt >= 3.0);
+        if (!rSolid) pgsHit = true;
+      }
+    }
     if (!pgsHit) {
       bool yAny = isYL(c0.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4)
           || isYL(s5) || isYL(s6) || isYL(s7) || isYL(s8);
@@ -3077,10 +3105,20 @@ void main() {
       vec3 n6 = texture(sCam, vCamUv + od1).rgb;
       vec3 n7 = texture(sCam, vCamUv - od2).rgb;
       vec3 n8 = texture(sCam, vCamUv + od2).rgb;
-      if (isRB(n1) || isRB(n2) || isRB(n3) || isRB(n4)
-          || isRB(n5) || isRB(n6) || isRB(n7) || isRB(n8)
+      if (isBL(n1) || isBL(n2) || isBL(n3) || isBL(n4)
+          || isBL(n5) || isBL(n6) || isBL(n7) || isBL(n8)
           || isYL(n1) || isYL(n2) || isYL(n3) || isYL(n4)
           || isYL(n5) || isYL(n6) || isYL(n7) || isYL(n8)) pgsHit = true;
+      if (!pgsHit && !rSolid && (isRD(n1) || isRD(n2) || isRD(n3) || isRD(n4)
+          || isRD(n5) || isRD(n6) || isRD(n7) || isRD(n8))) {
+        vec2 rd1 = d1 * 2.4, rd2 = d2 * 2.4;
+        float rnCnt = 0.0;
+        if (isRD(texture(sCam, vCamUv - rd1).rgb)) rnCnt += 1.0;
+        if (isRD(texture(sCam, vCamUv + rd1).rgb)) rnCnt += 1.0;
+        if (isRD(texture(sCam, vCamUv - rd2).rgb)) rnCnt += 1.0;
+        if (isRD(texture(sCam, vCamUv + rd2).rgb)) rnCnt += 1.0;
+        if (rnCnt < 3.0) pgsHit = true;
+      }
     }
     if (pgsHit) {
       vec2 ix1 = vec2(15.0 / 720.0, 0.0);
@@ -3099,7 +3137,7 @@ void main() {
       vec3 accB = vec3(0.0), accA = vec3(0.0);
       float cntB = 0.0, cntA = 0.0;
       for (int k = 0; k < 8; k++) {
-        if (!isRB(t[k]) && !isYL(t[k])) {
+        if (!isBL(t[k]) && !isRD(t[k]) && !isYL(t[k])) {
           accA += t[k]; cntA += 1.0;
           if (max(t[k].r, max(t[k].g, t[k].b)) >= 0.24) {
             accB += t[k]; cntB += 1.0;
@@ -3331,10 +3369,11 @@ uniform float uPgsMask;
 uniform float uInpaint;
 uniform float uAlphaScale;
 uniform float uEnhance;
-bool isRB(vec3 c) {
-  bool bl = (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);
-  bool rd = (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
-  return bl || rd;
+bool isBL(vec3 c) {
+  return (c.b > 0.30) && ((c.b - c.r) > 0.13) && ((c.b - c.g) > 0.08);
+}
+bool isRD(vec3 c) {
+  return (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
 }
 bool isYL(vec3 c) {
   float rg = c.r - c.g;
@@ -3360,8 +3399,21 @@ void main() {
     vec3 s6 = texture(sCam, vCamUv + dx).rgb;
     vec3 s7 = texture(sCam, vCamUv - dy).rgb;
     vec3 s8 = texture(sCam, vCamUv + dy).rgb;
-    isPgs = isRB(liveC.rgb) || isRB(s1) || isRB(s2) || isRB(s3) || isRB(s4)
-        || isRB(s5) || isRB(s6) || isRB(s7) || isRB(s8);
+    isPgs = isBL(liveC.rgb) || isBL(s1) || isBL(s2) || isBL(s3) || isBL(s4)
+        || isBL(s5) || isBL(s6) || isBL(s7) || isBL(s8);
+    if (!isPgs) {
+      bool rAny = isRD(liveC.rgb) || isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)
+          || isRD(s5) || isRD(s6) || isRD(s7) || isRD(s8);
+      if (rAny) {
+        vec2 rw1 = d1 * 2.4, rw2 = d2 * 2.4;
+        float rCnt = 0.0;
+        if (isRD(texture(sCam, vCamUv - rw1).rgb)) rCnt += 1.0;
+        if (isRD(texture(sCam, vCamUv + rw1).rgb)) rCnt += 1.0;
+        if (isRD(texture(sCam, vCamUv - rw2).rgb)) rCnt += 1.0;
+        if (isRD(texture(sCam, vCamUv + rw2).rgb)) rCnt += 1.0;
+        if (rCnt < 3.0) isPgs = true;
+      }
+    }
     if (!isPgs) {
       bool yAny = isYL(liveC.rgb) || isYL(s1) || isYL(s2) || isYL(s3) || isYL(s4)
           || isYL(s5) || isYL(s6) || isYL(s7) || isYL(s8);
@@ -3385,10 +3437,10 @@ void main() {
       vec3 n2 = texture(sCam, vCamUv + o1).rgb;
       vec3 n3 = texture(sCam, vCamUv - o2).rgb;
       vec3 n4 = texture(sCam, vCamUv + o2).rgb;
-      if (!isRB(n1) && !isYL(n1)) { accA += n1; cntA += 1.0; if (max(n1.r, max(n1.g, n1.b)) >= 0.24) { accB += n1; cntB += 1.0; } }
-      if (!isRB(n2) && !isYL(n2)) { accA += n2; cntA += 1.0; if (max(n2.r, max(n2.g, n2.b)) >= 0.24) { accB += n2; cntB += 1.0; } }
-      if (!isRB(n3) && !isYL(n3)) { accA += n3; cntA += 1.0; if (max(n3.r, max(n3.g, n3.b)) >= 0.24) { accB += n3; cntB += 1.0; } }
-      if (!isRB(n4) && !isYL(n4)) { accA += n4; cntA += 1.0; if (max(n4.r, max(n4.g, n4.b)) >= 0.24) { accB += n4; cntB += 1.0; } }
+      if (!isBL(n1) && !isRD(n1) && !isYL(n1)) { accA += n1; cntA += 1.0; if (max(n1.r, max(n1.g, n1.b)) >= 0.24) { accB += n1; cntB += 1.0; } }
+      if (!isBL(n2) && !isRD(n2) && !isYL(n2)) { accA += n2; cntA += 1.0; if (max(n2.r, max(n2.g, n2.b)) >= 0.24) { accB += n2; cntB += 1.0; } }
+      if (!isBL(n3) && !isRD(n3) && !isYL(n3)) { accA += n3; cntA += 1.0; if (max(n3.r, max(n3.g, n3.b)) >= 0.24) { accB += n3; cntB += 1.0; } }
+      if (!isBL(n4) && !isRD(n4) && !isYL(n4)) { accA += n4; cntA += 1.0; if (max(n4.r, max(n4.g, n4.b)) >= 0.24) { accB += n4; cntB += 1.0; } }
       if (cntB >= 0.5) liveC.rgb = accB / cntB;
       else if (cntA >= 0.5) liveC.rgb = accA / cntA;
       else discard;

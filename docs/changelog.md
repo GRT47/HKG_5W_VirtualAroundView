@@ -4,6 +4,20 @@
 
 # 버전별 변경 이력
 
+## v0.5.22 — CAN 학습 중단·내비 깜빡임·빨간 주차칸 검은 깨짐 수정 (이슈 #4 후속)
+
+- **CAN 학습 모드 멀티 프로세스 오염 수정 ([RearCameraHooks.java](../vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java))**:
+  - `VavProbeEntry.onSettingsChanged()`가 `RearCameraHooks.install()`이 실행되지 않은 프로세스에서도 `onConfigOrEnableChanged()`를 호출하며 `can_learn_status.txt`를 `HSCAN 소켓이 아직 준비되지 않았습니다.`로 덮어쓰고, 이를 읽은 대시보드가 `can_learn_mode=false`를 저장해 학습을 취소시키던 문제를 `if (!installed || mod == null) return;` 가드로 수정했습니다.
+- **내비 사용 중 어라운드뷰 팝업 / 5W 깜빡임 차단 ([RearCameraHooks.java](../vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java) + [HscanTelemetry.java](../vav-probe/src/dev/hkgvav/probe/HscanTelemetry.java))**:
+  - CN7 실차 로그(`session-122~124`, `duration=182~544ms`, `rear_gear_api=0`, `rcOpenIn=na`, `connects=36`)에서 `gear_r_preopen`이 `0x5E` 단발 `7` 신호만으로 `1780x720` 오버레이(`ty=2045`)와 `SplitScreenGuard`를 먼저 띄웠다 내리며 화면을 깜빡이게 하던 문제를 수정했습니다.
+  - `stockAdopted`(순정 `RearCamera.open()` 호출 확인) 전에는 카메라 사전 오픈만 조용히 수행하고 오버레이/분할화면 숨김은 실행하지 않으며, `PREOPEN_HSCAN_GUARD_MS`를 `3500 → 1800 ms`로 줄이고 `HscanTelemetry`에 `gear==7` 2연속 샘플 디바운스(`GEAR_R_DEBOUNCE_SAMPLES = 2`) 및 재연결 시 기어 상태 초기화를 추가했습니다.
+- **빨간색/벽돌색 주차칸 바닥 검은 깨짐 수정 ([VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](../tools/cal_studio.py))**:
+  - 실측 CN7 `v5@32s` 빨간 바닥 중앙(`RGB=0.604, 0.275, 0.204`)이 기존 `isRB()` 적색 조건과 8-tap 팽창으로 **`82.6%`** 삭제되던 문제를, `isBL`/`isRD` 분리 + 넓은 단색 적색 영역 보존(`rSolid`: `±2.4x` 4대각 중 `3`개 이상 적색) 가드로 해결했습니다 (`v5@32s` 삭제율 `82.6% → 10.2%`, `v1@14s` `15.9% → 6.5%`, 실제 얇은 적색 PGS 유도선 `450/450 = 100.0%` 차단 유지).
+  - `FS_FUSE` 드롭섀도(`max < 0.36`) 검사에서도 적색 바닥 인접 어두운 경계를 보존하고, `tools/cal_studio.py`의 3개 셰이더(`isRB → isBL/isRD + rSolid`)를 동일하게 동기화했습니다.
+- **회귀 테스트 추가 ([HostTests.java](../tests/dev/hkgvav/probe/HostTests.java))**: `testV0522Regressions()` 추가.
+
+---
+
 ## v0.5.21 — 다중 차량 CAN 생존성 자동 감지(CN7 대응) & 가이드 CAN 학습 모드
 
 - **양방향 다중 프로파일 생존성 자동 감지 ([CanSignals.java](../vav-probe/src/dev/hkgvav/probe/CanSignals.java) + [VehicleProfile.java](../vav-probe/src/dev/hkgvav/probe/VehicleProfile.java) + [CanProfileStore.java](../vav-probe/src/dev/hkgvav/probe/CanProfileStore.java))**:

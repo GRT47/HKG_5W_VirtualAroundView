@@ -53,8 +53,7 @@ public final class RearCameraHooks {
     private static volatile String lastLearnStatusWritten = "";
     private static volatile String lastLearnBannerText = "";
     private static volatile boolean reverseUiOpen;
-    private static final long GEAR_R_OVERLAY_DEBOUNCE_MS = 150L;
-    private static final long PREOPEN_HSCAN_GUARD_MS = 3500L;
+    private static final long PREOPEN_HSCAN_GUARD_MS = 1800L;
     private static final long COLD_BOOT_PREWARM_DELAY_MS = 500L;
     private static final long POST_HANDOVER_PREWARM_DELAY_MS = 150L;
     private static final long HANDOVER_POLL_INTERVAL_MS = 500L;
@@ -170,7 +169,7 @@ public final class RearCameraHooks {
         BG_CAL_SIGNALS.setProfile(initialProfile);
         AUTO_CAL.setVehicleProfile(initialProfile);
         lastCanLearnSetting = mod.settingBoolean("can_learn_mode", false);
-        logBoot("RearCameraHooks.install v0.5.21 in " + app.packageName + " (" + app.processName
+        logBoot("RearCameraHooks.install v0.5.22 in " + app.packageName + " (" + app.processName
                 + ") profile=" + initialProfile.id
                 + " canMode=" + canMode
                 + (stored != null ? (" stored=" + stored.source + ":" + stored.profileId) : "")
@@ -257,6 +256,9 @@ public final class RearCameraHooks {
     }
 
     public static synchronized void onConfigOrEnableChanged(ModContext mod) {
+        if (!installed || mod == null) {
+            return;
+        }
         modCtx = mod;
         syncFileLogging(mod);
         if (!mod.enabled()) {
@@ -434,6 +436,9 @@ public final class RearCameraHooks {
     };
 
     private static void startCanLearn() {
+        if (!installed) {
+            return;
+        }
         HscanTelemetry hs = sharedHscan;
         if (hs == null) {
             logBoot("CAN learn aborted: sharedHscan is null");
@@ -1274,7 +1279,9 @@ public final class RearCameraHooks {
         activeSession = sess;
         activeCamera = cachedRc;
 
-        SplitScreenGuard.onVavStart(ctx, sess);
+        // Do not call SplitScreenGuard.onVavStart() or attach the 1780x720 overlay until stock
+        // RearCamera.open() confirms reverse (adoptGearRPreOpenAtOpen). This prevents spurious
+        // CAN gear==7 glitches from flashing over navigation while driving.
         final VavLiveGlBridge vb = new VavLiveGlBridge();
         if (!vb.start(ctx, sess, cfg, lastOverlayX, lastOverlayY,
                 0L, false, true, makeFallbackHandler(sess))) {
@@ -1289,14 +1296,7 @@ public final class RearCameraHooks {
         preOpenedByGearR = true;
         stockAdopted = false;
         cam0Prewarmed = true;
-        logBoot("vav_live_gl gear-R preopen active: " + sess.sessionDir().getName());
-
-        MAIN_HANDLER.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                attachGearRPreOpenOverlayIfValid(ctx, sess, cfg, vb);
-            }
-        }, GEAR_R_OVERLAY_DEBOUNCE_MS);
+        logBoot("vav_live_gl gear-R preopen active (silent): " + sess.sessionDir().getName());
 
         MAIN_HANDLER.postDelayed(new Runnable() {
             @Override
@@ -1309,15 +1309,6 @@ public final class RearCameraHooks {
                 });
             }
         }, PREOPEN_HSCAN_GUARD_MS);
-    }
-
-    private static synchronized void attachGearRPreOpenOverlayIfValid(Context ctx, ProbeSession sess,
-                                                                      ProbeSession.Config cfg, VavLiveGlBridge vb) {
-        if (activeSession != sess || !sess.isActive() || vavLiveBridge != vb) return;
-        HscanTelemetry hs = sharedHscan;
-        if (!stockAdopted && (hs == null || hs.currentGear() != 7)) return;
-        vb.attachOverlayWindow(ctx, sess, cfg, lastOverlayX, lastOverlayY, true, makeFallbackHandler(sess));
-        sess.addEvent("gear_r_preopen_overlay_attached");
     }
 
     private static synchronized void checkGearRPreOpenGuard(ProbeSession sess) {
@@ -1341,6 +1332,7 @@ public final class RearCameraHooks {
         sess.perf().applyEntryMarks(-1L, openInMs, pendingOpenOutMs, -1L, -1L);
         sess.addEvent("open.before adopted_gear_r_preopen");
         Context ctx = loadedApp != null ? loadedApp.context : null;
+        SplitScreenGuard.onVavStart(ctx, sess);
         vb.attachOverlayWindow(ctx, sess, sess.config(), lastOverlayX, lastOverlayY,
                 true, makeFallbackHandler(sess));
         return cachedRc;

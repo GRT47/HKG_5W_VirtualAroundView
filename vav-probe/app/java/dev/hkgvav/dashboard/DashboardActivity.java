@@ -39,7 +39,7 @@ public final class DashboardActivity extends Activity {
     private static final String AUTO_CAN_PROFILE_PATH = "/data/hmgapi/public/vav_probe/auto_can_profile.json";
     private static final String CAN_LEARN_STATUS_PATH = "/data/hmgapi/public/vav_probe/can_learn_status.txt";
     private static final long LEARN_POLL_MS = 500L;
-    private static final String APP_VERSION = "v0.5.21";
+    private static final String APP_VERSION = "v0.5.22";
 
     private static final int COL_BG = Color.parseColor("#0B1017");
     private static final int COL_HEADER = Color.parseColor("#111824");
