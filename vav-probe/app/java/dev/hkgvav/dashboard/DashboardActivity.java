@@ -39,7 +39,7 @@ public final class DashboardActivity extends Activity {
     private static final String AUTO_CAN_PROFILE_PATH = "/data/hmgapi/public/vav_probe/auto_can_profile.json";
     private static final String CAN_LEARN_STATUS_PATH = "/data/hmgapi/public/vav_probe/can_learn_status.txt";
     private static final long LEARN_POLL_MS = 500L;
-    private static final String APP_VERSION = "v0.5.22";
+    private static final String APP_VERSION = "v0.5.23";
 
     private static final int COL_BG = Color.parseColor("#0B1017");
     private static final int COL_HEADER = Color.parseColor("#111824");
@@ -421,6 +421,14 @@ public final class DashboardActivity extends Activity {
                             dismissLearnDialog();
                             persistSettingsAsync();
                         }
+                    } else if ("can_profile_reset".equals(spec.key)) {
+                        if (next) {
+                            confirmResetCanProfile();
+                        } else {
+                            values.put(spec.key, Boolean.FALSE);
+                            applyToggleStyle(toggleBtn, false);
+                            persistSettingsAsync();
+                        }
                     } else {
                         values.put(spec.key, Boolean.valueOf(next));
                         applyToggleStyle(toggleBtn, next);
@@ -606,18 +614,64 @@ public final class DashboardActivity extends Activity {
     private void confirmResetDefaults() {
         new AlertDialog.Builder(this)
                 .setTitle("기본값 복원")
-                .setMessage("모든 어라운드뷰 설정(" + DashboardModel.ALL_SPECS.size() + "개)을 권장 기본값으로 되돌릴까요?")
+                .setMessage("모든 어라운드뷰 설정(" + DashboardModel.ALL_SPECS.size() + "개)과 저장된 CAN 학습/감지 프로파일을 기본값으로 되돌릴까요?")
                 .setNegativeButton("취소", null)
                 .setPositiveButton("복원", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         values.clear();
                         values.putAll(DashboardModel.defaultsMap());
-                        renderActiveCategory();
-                        persistSettingsAsync();
+                        triggerCanProfileReset();
                     }
                 })
                 .show();
+    }
+
+    private void confirmResetCanProfile() {
+        new AlertDialog.Builder(this)
+                .setTitle("CAN 프로파일 초기화")
+                .setMessage("저장된 CAN 학습/감지 파일(auto_can_profile.json)을 삭제하고\n차량 CAN 자동 감지를 처음부터 다시 시작할까요?")
+                .setNegativeButton("취소", null)
+                .setPositiveButton("초기화", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        values.put("can_profile_mode", "auto");
+                        triggerCanProfileReset();
+                    }
+                })
+                .show();
+    }
+
+    private void triggerCanProfileReset() {
+        values.put("can_profile_reset", Boolean.TRUE);
+        renderActiveCategory();
+        persistSettingsAsync();
+        setStatus("CAN 프로파일 초기화 중...", COL_WARN);
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                values.put("can_profile_reset", Boolean.FALSE);
+                renderActiveCategory();
+                persistSettingsAsync();
+                ioExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final String summary = readCanProfileTextSafe();
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (isFinishing()) return;
+                                if (canProfileView != null) {
+                                    canProfileView.setText(summary);
+                                }
+                                setStatus("CAN 프로파일 초기화 완료 · 자동 재감지 대기", COL_ACCENT);
+                            }
+                        });
+                    }
+                });
+            }
+        }, 1200L);
     }
 
     private void loadFromHmgApi() {

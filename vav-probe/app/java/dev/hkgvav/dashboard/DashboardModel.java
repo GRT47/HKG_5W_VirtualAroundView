@@ -84,9 +84,9 @@ public final class DashboardModel {
     }
 
     private static List<SettingSpec> buildSpecs() {
-        List<SettingSpec> list = new ArrayList<SettingSpec>(26);
+        List<SettingSpec> list = new ArrayList<SettingSpec>(27);
 
-        // Category 0: 핵심 · 보정 (12)
+        // Category 0: 핵심 · 보정 (13)
         list.add(segmented("can_profile_mode", CAT_TUNING,
                 "차량 CAN 자동 감지",
                 "차종별 HSCAN 맵 자동 감지 또는 고정 · 학습값 선택",
@@ -99,6 +99,11 @@ public final class DashboardModel {
         list.add(toggle("can_learn_mode", CAT_TUNING,
                 "CAN 학습 모드 (신규 차종)",
                 "ON 시 정차 변속(P→R→N→D) · 핸들 좌우 · 저속 전후진으로 자동 탐색",
+                false));
+
+        list.add(toggle("can_profile_reset", CAT_TUNING,
+                "저장된 CAN 프로파일 초기화",
+                "ON 후 확인 시 저장된 학습/감지값(auto_can_profile.json) 삭제 후 재감지",
                 false));
 
         list.add(stepper("steer_ratio", CAT_TUNING,
@@ -453,7 +458,7 @@ public final class DashboardModel {
         if (pid == null || pid.length() == 0) {
             return "프로파일 정보 대기";
         }
-        String tag = "learned".equalsIgnoreCase(source) ? "학습됨" : "자동감지";
+        String tag = ("learned".equalsIgnoreCase(source) || "learned".equalsIgnoreCase(pid)) ? "학습됨" : "자동감지";
         try {
             if (w != null && s != null && g != null) {
                 int wi = Integer.parseInt(w);

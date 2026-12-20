@@ -92,6 +92,12 @@
       "title": "CAN learning mode (guided discovery for unknown vehicles)"
     },
     {
+      "key": "can_profile_reset",
+      "type": "toggle",
+      "default": false,
+      "title": "Reset saved/learned CAN profile (delete auto_can_profile.json)"
+    },
+    {
       "key": "sas_zero_cal",
       "type": "toggle",
       "default": true,

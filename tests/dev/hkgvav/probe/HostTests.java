@@ -1451,10 +1451,10 @@ public final class HostTests {
 
     private static void testDashboardModelParity() throws Exception {
         List<DashboardModel.SettingSpec> specs = DashboardModel.ALL_SPECS;
-        check(specs.size() == 26, "DashboardModel exposes all 26 settings: " + specs.size());
+        check(specs.size() == 27, "DashboardModel exposes all 27 settings: " + specs.size());
 
         Map<String, Object> defs = DashboardModel.defaultsMap();
-        check(defs.size() == 26, "defaultsMap size == 26");
+        check(defs.size() == 27, "defaultsMap size == 27");
 
         File settingsFile = new File("vav-probe", "settings.json");
         check(settingsFile.isFile(), "vav-probe/settings.json exists on host");
@@ -1518,12 +1518,18 @@ public final class HostTests {
                 "can_profile_mode defaults to auto with 4 options");
         DashboardModel.SettingSpec clm = DashboardModel.findByKey("can_learn_mode");
         check(clm != null && !clm.defaultBool, "can_learn_mode defaults to false");
+        DashboardModel.SettingSpec cpr = DashboardModel.findByKey("can_profile_reset");
+        check(cpr != null && !cpr.defaultBool, "can_profile_reset defaults to false");
 
         String cpSum = DashboardModel.parseCanProfileSummary(
                 "{\"v\":1,\"source\":\"learned\",\"profile_id\":\"learned\",\"fn_whl\":119,\"fn_sas\":68,\"fn_gear\":51,\"sas_sign\":-1}");
         check(cpSum.contains("학습됨") && cpSum.contains("0x77") && cpSum.contains("0x44")
                 && cpSum.contains("0x33") && cpSum.contains("반전"),
                 "parseCanProfileSummary learned: " + cpSum);
+        String cpAutoLearned = DashboardModel.parseCanProfileSummary(
+                "{\"v\":1,\"source\":\"auto\",\"profile_id\":\"learned\",\"fn_whl\":110,\"fn_sas\":83,\"fn_gear\":94,\"sas_sign\":1}");
+        check(cpAutoLearned.contains("학습됨") && !cpAutoLearned.contains("자동감지"),
+                "parseCanProfileSummary auto+learned shows 학습됨: " + cpAutoLearned);
         String cpAuto = DashboardModel.parseCanProfileSummary(
                 "{\"v\":1,\"source\":\"auto\",\"profile_id\":\"ikpe2\",\"fn_whl\":110,\"fn_sas\":83,\"fn_gear\":94,\"sas_sign\":1}");
         check(cpAuto.contains("자동감지") && cpAuto.contains("ikpe2") && cpAuto.contains("0x6E"),
@@ -1542,18 +1548,21 @@ public final class HostTests {
         check(parsed.contains("13.29") && parsed.contains("87") && parsed.contains("-0.72"),
                 "parseAutoCalSummary: " + parsed);
         check(DashboardModel.parseAutoCalSummary(null).contains("없음"), "null auto_cal summary");
-        System.out.println("HostTests: DashboardModel parity (26/26 settings) OK");
+        System.out.println("HostTests: DashboardModel parity (27/27 settings) OK");
     }
 
     private static void testV0522Regressions() throws Exception {
         String glSrc = readTextUtf8(new File("vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java"));
         check(!glSrc.contains("isRB("), "VavGlRenderer no longer uses broad isRB()");
-        check(glSrc.contains("bool isBL(") && glSrc.contains("bool isRD(") && glSrc.contains("rSolid"),
-                "VavGlRenderer splits isBL/isRD with rSolid red-floor guard");
+        check(glSrc.contains("bool isBL(") && glSrc.contains("bool isRD(") && glSrc.contains("rSolid")
+                && glSrc.contains("bool isNW("),
+                "VavGlRenderer splits isBL/isRD with rSolid and neutral-white isNW guard");
 
         String hooksSrc = readTextUtf8(new File("vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java"));
         check(hooksSrc.contains("if (!installed || mod == null)"),
                 "RearCameraHooks.onConfigOrEnableChanged ignores non-installed processes");
+        check(hooksSrc.contains("resetSavedCanProfile()"),
+                "RearCameraHooks supports deleting auto_can_profile.json via can_profile_reset");
         check(!hooksSrc.contains("gear_r_preopen_overlay_attached"),
                 "gear_r_preopen does not flash overlay before stock RearCamera.open()");
 
@@ -1562,8 +1571,9 @@ public final class HostTests {
                 "HscanTelemetry debounces gear==7 transitions and resets on reconnect");
 
         String studioSrc = readTextUtf8(new File("tools/cal_studio.py"));
-        check(!studioSrc.contains("isRB("), "cal_studio.py has no leftover isRB() references");
-        System.out.println("HostTests: v0.5.22 CN7/red-floor/preopen regressions OK");
+        check(!studioSrc.contains("isRB(") && studioSrc.contains("bool isNW("),
+                "cal_studio.py has no leftover isRB() references and includes isNW()");
+        System.out.println("HostTests: v0.5.22/v0.5.23 CN7/red-floor/white-edge/reset regressions OK");
     }
 
     private static String readTextUtf8(File f) throws Exception {

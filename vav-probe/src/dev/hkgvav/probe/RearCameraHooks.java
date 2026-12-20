@@ -49,6 +49,7 @@ public final class RearCameraHooks {
     private static volatile String lastCalOverrideSig = "";
     private static volatile long lastAutoCalSaveMs = 0L;
     private static volatile boolean lastCanLearnSetting;
+    private static volatile boolean lastCanResetSetting;
     private static volatile CanLearner activeLearner;
     private static volatile String lastLearnStatusWritten = "";
     private static volatile String lastLearnBannerText = "";
@@ -169,7 +170,8 @@ public final class RearCameraHooks {
         BG_CAL_SIGNALS.setProfile(initialProfile);
         AUTO_CAL.setVehicleProfile(initialProfile);
         lastCanLearnSetting = mod.settingBoolean("can_learn_mode", false);
-        logBoot("RearCameraHooks.install v0.5.22 in " + app.packageName + " (" + app.processName
+        lastCanResetSetting = mod.settingBoolean("can_profile_reset", false);
+        logBoot("RearCameraHooks.install v0.5.23 in " + app.packageName + " (" + app.processName
                 + ") profile=" + initialProfile.id
                 + " canMode=" + canMode
                 + (stored != null ? (" stored=" + stored.source + ":" + stored.profileId) : "")
@@ -266,6 +268,11 @@ public final class RearCameraHooks {
             stopEverything("mod_disabled", false);
             return;
         }
+        boolean reqReset = mod.settingBoolean("can_profile_reset", false);
+        if (reqReset && !lastCanResetSetting) {
+            resetSavedCanProfile();
+        }
+        lastCanResetSetting = reqReset;
         applyCanProfileMode(mod);
         boolean reqLearn = mod.settingBoolean("can_learn_mode", false);
         if (reqLearn && !lastCanLearnSetting) {
@@ -274,6 +281,37 @@ public final class RearCameraHooks {
             cancelCanLearn("사용자가 학습을 취소했습니다.");
         }
         lastCanLearnSetting = reqLearn;
+    }
+
+    private static void resetSavedCanProfile() {
+        cancelCanLearn("CAN 프로파일 초기화로 학습이 중단되었습니다.");
+        learnedCanProfile = null;
+        VehicleProfile base = SystemInspector.detectVehicleProfile();
+        activeProfile = base;
+        BG_CAL_SIGNALS.setLearnedCandidate(null);
+        BG_CAL_SIGNALS.setProfile(base);
+        BG_CAL_SIGNALS.setAutoDetect(true);
+        AUTO_CAL.setVehicleProfile(base);
+        HscanTelemetry hs = sharedHscan;
+        if (hs != null) {
+            hs.setVehicleProfile(base);
+        }
+        lastLearnStatusWritten = "";
+        FLAG_EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (AUTO_CAN_PROFILE_FILE.exists()) {
+                        AUTO_CAN_PROFILE_FILE.delete();
+                    }
+                    if (CAN_LEARN_STATUS_FILE.exists()) {
+                        CAN_LEARN_STATUS_FILE.delete();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        logBoot("CAN profile reset: deleted auto_can_profile.json, restarted auto-detect from " + base.id);
     }
 
     public static void notifyAutoProfileDetected(VehicleProfile vp) {

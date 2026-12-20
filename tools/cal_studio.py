@@ -2867,6 +2867,11 @@ bool isBL(vec3 c) {
 bool isRD(vec3 c) {
   return (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
 }
+bool isNW(vec3 c) {
+  float mx = max(c.r, max(c.g, c.b));
+  float mn = min(c.r, min(c.g, c.b));
+  return (mn > 0.42) && ((mx - mn) < 0.18);
+}
 bool isYL(vec3 c) {
   float rg = c.r - c.g;
   float gb = c.g - c.b;
@@ -2934,8 +2939,10 @@ vec4 evalParam(float p[16], float vx, float vy) {
     vec3 s8 = texture(uCamTex, uv + dy).rgb;
     if (isBL(c0) || isBL(s1) || isBL(s2) || isBL(s3) || isBL(s4)
         || isBL(s5) || isBL(s6) || isBL(s7) || isBL(s8)) return vec4(0.0);
-    bool rAny = isRD(c0) || isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)
+    bool c0Rd = isRD(c0);
+    bool rNb = isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)
         || isRD(s5) || isRD(s6) || isRD(s7) || isRD(s8);
+    bool rAny = c0Rd || (rNb && !isNW(c0));
     if (rAny) {
       vec2 rw1 = d1 * 2.4, rw2 = d2 * 2.4;
       float rCnt = 0.0;
@@ -3038,6 +3045,11 @@ bool isBL(vec3 c) {
 bool isRD(vec3 c) {
   return (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
 }
+bool isNW(vec3 c) {
+  float mx = max(c.r, max(c.g, c.b));
+  float mn = min(c.r, min(c.g, c.b));
+  return (mn > 0.42) && ((mx - mn) < 0.18);
+}
 bool isYL(vec3 c) {
   float rg = c.r - c.g;
   float gb = c.g - c.b;
@@ -3066,8 +3078,10 @@ void main() {
         || isBL(s5) || isBL(s6) || isBL(s7) || isBL(s8);
     bool rSolid = false;
     if (!pgsHit) {
-      bool rAny = isRD(c0.rgb) || isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)
+      bool c0Rd = isRD(c0.rgb);
+      bool rNb = isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)
           || isRD(s5) || isRD(s6) || isRD(s7) || isRD(s8);
+      bool rAny = c0Rd || (rNb && !isNW(c0.rgb));
       if (rAny) {
         vec2 rw1 = d1 * 2.4, rw2 = d2 * 2.4;
         float rCnt = 0.0;
@@ -3375,6 +3389,11 @@ bool isBL(vec3 c) {
 bool isRD(vec3 c) {
   return (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);
 }
+bool isNW(vec3 c) {
+  float mx = max(c.r, max(c.g, c.b));
+  float mn = min(c.r, min(c.g, c.b));
+  return (mn > 0.42) && ((mx - mn) < 0.18);
+}
 bool isYL(vec3 c) {
   float rg = c.r - c.g;
   float gb = c.g - c.b;
@@ -3402,8 +3421,10 @@ void main() {
     isPgs = isBL(liveC.rgb) || isBL(s1) || isBL(s2) || isBL(s3) || isBL(s4)
         || isBL(s5) || isBL(s6) || isBL(s7) || isBL(s8);
     if (!isPgs) {
-      bool rAny = isRD(liveC.rgb) || isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)
+      bool c0Rd = isRD(liveC.rgb);
+      bool rNb = isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)
           || isRD(s5) || isRD(s6) || isRD(s7) || isRD(s8);
+      bool rAny = c0Rd || (rNb && !isNW(liveC.rgb));
       if (rAny) {
         vec2 rw1 = d1 * 2.4, rw2 = d2 * 2.4;
         float rCnt = 0.0;

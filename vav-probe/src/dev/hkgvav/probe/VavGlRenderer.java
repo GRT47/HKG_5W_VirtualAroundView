@@ -130,6 +130,11 @@ public final class VavGlRenderer {
             + "bool isRD(vec3 c) {\n"
             + "  return (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);\n"
             + "}\n"
+            + "bool isNW(vec3 c) {\n"
+            + "  float mx = max(c.r, max(c.g, c.b));\n"
+            + "  float mn = min(c.r, min(c.g, c.b));\n"
+            + "  return (mn > 0.42) && ((mx - mn) < 0.18);\n"
+            + "}\n"
             + "bool isYL(vec3 c) {\n"
             + "  float rg = c.r - c.g;\n"
             + "  float gb = c.g - c.b;\n"
@@ -152,8 +157,10 @@ public final class VavGlRenderer {
             + "  vec3 s8 = texture2D(sCam, vCamUv + uSteps.zw).rgb;\n"
             + "  if (isBL(c0.rgb) || isBL(s1) || isBL(s2) || isBL(s3) || isBL(s4)\n"
             + "      || isBL(s5) || isBL(s6) || isBL(s7) || isBL(s8)) discard;\n"
-            + "  bool rAny = isRD(c0.rgb) || isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)\n"
+            + "  bool c0Rd = isRD(c0.rgb);\n"
+            + "  bool rNb = isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)\n"
             + "      || isRD(s5) || isRD(s6) || isRD(s7) || isRD(s8);\n"
+            + "  bool rAny = c0Rd || (rNb && !isNW(c0.rgb));\n"
             + "  bool rSolid = false;\n"
             + "  if (rAny) {\n"
             + "    vec2 rw1 = d1 * 2.4;\n"
@@ -351,6 +358,11 @@ public final class VavGlRenderer {
             + "bool isRD(vec3 c) {\n"
             + "  return (c.r > 0.44) && (c.g < 0.46) && (c.b < 0.52) && ((c.r - c.g) > 0.19) && ((c.r - c.b) > 0.18) && ((c.g - c.b) < 0.10);\n"
             + "}\n"
+            + "bool isNW(vec3 c) {\n"
+            + "  float mx = max(c.r, max(c.g, c.b));\n"
+            + "  float mn = min(c.r, min(c.g, c.b));\n"
+            + "  return (mn > 0.42) && ((mx - mn) < 0.18);\n"
+            + "}\n"
             + "bool isYL(vec3 c) {\n"
             + "  float rg = c.r - c.g;\n"
             + "  float gb = c.g - c.b;\n"
@@ -374,8 +386,10 @@ public final class VavGlRenderer {
             + "  bool isPgs = isBL(liveC.rgb) || isBL(s1) || isBL(s2) || isBL(s3) || isBL(s4)\n"
             + "      || isBL(s5) || isBL(s6) || isBL(s7) || isBL(s8);\n"
             + "  if (!isPgs) {\n"
-            + "    bool rAny = isRD(liveC.rgb) || isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)\n"
+            + "    bool c0Rd = isRD(liveC.rgb);\n"
+            + "    bool rNb = isRD(s1) || isRD(s2) || isRD(s3) || isRD(s4)\n"
             + "        || isRD(s5) || isRD(s6) || isRD(s7) || isRD(s8);\n"
+            + "    bool rAny = c0Rd || (rNb && !isNW(liveC.rgb));\n"
             + "    if (rAny) {\n"
             + "      vec2 rw1 = d1 * 2.4;\n"
             + "      vec2 rw2 = d2 * 2.4;\n"
@@ -1968,7 +1982,7 @@ public final class VavGlRenderer {
         hudTextPaint.setTextSize(18f);
         hudTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
 
-        String initial = sess != null ? sess.hudLine() : "VAV 0.5.22";
+        String initial = sess != null ? sess.hudLine() : "VAV 0.5.23";
         lastHudText = initial;
         hudBmp.eraseColor(Color.TRANSPARENT);
         float tw = Math.min(HUD_BMP_W - 8f, hudTextPaint.measureText(initial) + 24f);

@@ -1,4 +1,4 @@
-# HKG Virtual Around View (`vav-probe` v0.5.22)
+# HKG Virtual Around View (`vav-probe` v0.5.23)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
@@ -11,9 +11,9 @@
 | 페이지 | 내용 |
 |---|---|
 | [설치 · 빌드 · PC 도구](docs/install.md) | HMG-API / NEMESIS USB 설치, PowerShell 빌드, 오프라인 분석 도구 |
-| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 26개 옵션 안내 |
+| [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 27개 옵션 안내 |
 | [시뮬레이션 및 실차 검증](docs/simulation.md) | `v0.5.17/v0.5.18` 전·후 비교, `v0.5.12` 튜닝 분석, `v0.5.9` vs `v0.5.10` 실차 비교, BEV 모자이크·캘리브레이션 결과 |
-| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.22` 상세 변경사항 및 실차 성능 지표 |
+| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.23` 상세 변경사항 및 실차 성능 지표 |
 
 ---
 
@@ -33,8 +33,12 @@
 
 ---
 
-## 최신 버전 하이라이트 (`v0.5.22`)
+## 최신 버전 하이라이트 (`v0.5.23`)
 
+- **흰 주차선/빨간 바닥 경계 침식 해소 (`v0.5.23`, [VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](tools/cal_studio.py))**:
+  - `rSolid` 가드 도입 후 흰 주차선과 빨간 바닥 경계의 흰 픽셀이 `isRD` 이웃 팽창으로 깎여 사선 톱니로 끊기던 현상을 무채색 밝은 픽셀(`isNW`) 보호 조건으로 해결했습니다 (`214516_01@70s` 기준 빨간 바닥 인접 흰 주차선 삭제율 `99.5% → 0.0%`, 적색 PGS 유도선 코어 `100.0%` 차단 유지).
+- **저장된 CAN 프로파일 초기화(`can_profile_reset`) 추가 & 표시 정리 (`v0.5.23`, [settings.json](vav-probe/settings.json) + [DashboardActivity](vav-probe/app/java/dev/hkgvav/dashboard/DashboardActivity.java) + [DashboardModel](vav-probe/app/java/dev/hkgvav/dashboard/DashboardModel.java) + [RearCameraHooks](vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java))**:
+  - 대시보드 `핵심 · 보정` 탭에 **`저장된 CAN 프로파일 초기화`(`can_profile_reset`)** 토글을 추가하고, **`기본값 복원`** 실행 시에도 `auto_can_profile.json`과 `can_learn_status.txt`를 삭제해 자동 감지를 처음부터 재시작하도록 수정했습니다 (`27`개 설정). `profile_id == "learned"`일 때 `자동감지: learned` 대신 `학습됨: learned`로 일관 표시되도록 정리했습니다.
 - **CAN 학습 모드 멀티 프로세스 오염 수정 & `gear_r_preopen` 내비 깜빡임 차단 (`v0.5.22`, [RearCameraHooks](vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java) + [HscanTelemetry](vav-probe/src/dev/hkgvav/probe/HscanTelemetry.java))**:
   - `onConfigOrEnableChanged()`에 `if (!installed || mod == null) return;` 가드를 추가해 `rearcamera` 외 프로세스가 `can_learn_status.txt`를 `HSCAN 소켓 미준비`로 덮어쓰며 학습을 중단시키던 이슈(#4)를 수정했습니다.
   - `gear_r_preopen`에서 순정 `RearCamera.open()` 확인(`stockAdopted`) 전에 `1780x720` 오버레이(`ty=2045`)와 `SplitScreenGuard`를 먼저 띄우던 경로를 제거하고, `HscanTelemetry`에 `gear==7` 2연속 디바운스 및 재연결 시 기어 상태 초기화를 추가해 내비 사용 중 화면 깜빡임을 원천 차단했습니다.

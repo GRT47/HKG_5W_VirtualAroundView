@@ -4,6 +4,16 @@
 
 # 버전별 변경 이력
 
+## v0.5.23 — 흰/빨간 주차선 경계 침식 해소 & 저장된 CAN 프로파일 초기화
+
+- **흰 주차선/빨간 바닥 경계 침식 해소 ([VavGlRenderer.java](../vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](../tools/cal_studio.py))**:
+  - `isRD` 8-tap 이웃 팽창이 빨간 바닥 옆 무채색 밝은 흰 주차선 픽셀까지 삭제(`214516_01@70s` 기준 `99.5%` 삭제)하던 문제를 `isNW(vec3 c)`(`min > 0.42 && max-min < 0.18`) 가드로 해결했습니다 (`99.5% → 0.0%` 삭제, 실제 적색 PGS 유도선 코어 `487/487 = 100.0%` 차단 유지, `cal_studio.py` 3개 셰이더 동일 반영).
+- **저장된 CAN 프로파일 초기화 (`26 → 27`개 설정) & 라벨 일관화 ([settings.json](../vav-probe/settings.json) + [DashboardModel.java](../vav-probe/app/java/dev/hkgvav/dashboard/DashboardModel.java) + [DashboardActivity.java](../vav-probe/app/java/dev/hkgvav/dashboard/DashboardActivity.java) + [RearCameraHooks.java](../vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java))**:
+  - `기본값 복원`과 모드 재설치 후에도 `/data/hmgapi/public/vav_probe/auto_can_profile.json`이 남아 `learned`가 계속 로드되던 문제를 해결하기 위해 `can_profile_reset` 토글을 추가하고, `기본값 복원` 시에도 `resetSavedCanProfile()`을 호출해 저장 파일 삭제 후 자동 감지를 재시작하도록 수정했습니다.
+  - `parseCanProfileSummary()`에서 `profile_id == "learned"`이면 `source` 값과 무관하게 `학습됨`으로 표기하도록 통일했습니다.
+
+---
+
 ## v0.5.22 — CAN 학습 중단·내비 깜빡임·빨간 주차칸 검은 깨짐 수정 (이슈 #4 후속)
 
 - **CAN 학습 모드 멀티 프로세스 오염 수정 ([RearCameraHooks.java](../vav-probe/src/dev/hkgvav/probe/RearCameraHooks.java))**:
