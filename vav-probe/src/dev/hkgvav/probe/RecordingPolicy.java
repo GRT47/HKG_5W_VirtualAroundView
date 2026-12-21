@@ -46,6 +46,24 @@ public final class RecordingPolicy {
     public static final int I_FRAME_INTERVAL_SEC = 2;
     public static final long MIN_FRAME_INTERVAL_NS = 95_000_000L;
 
+    /** Back off the optional recorder, never the live preview, after repeated missed deadlines. */
+    static final class PreviewPacing {
+        private long lastRenderNs = -1;
+        private long lastSlowNs = -1;
+        private long reducedUntilNs = -1;
+
+        long onRender(long now) {
+            if (lastRenderNs >= 0 && now - lastRenderNs >= 70_000_000L) {
+                if (now < reducedUntilNs || (lastSlowNs >= 0 && now - lastSlowNs <= 1_000_000_000L)) {
+                    reducedUntilNs = now + 3_000_000_000L;
+                }
+                lastSlowNs = now;
+            }
+            lastRenderNs = now;
+            return now < reducedUntilNs ? 2L * MIN_FRAME_INTERVAL_NS : MIN_FRAME_INTERVAL_NS;
+        }
+    }
+
     public static final int MIN_KEEP_FRAMES = 5;
     public static final long MIN_KEEP_BYTES = 16L * 1024L;
     public static final long MAX_DURATION_MS = 10L * 60L * 1000L;

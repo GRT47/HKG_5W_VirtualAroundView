@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import java.util.List;
 import java.util.Locale;
@@ -48,6 +49,12 @@ public final class VavLiveGlBridge {
     private ProbeSession session;
     private WindowManager windowManager;
     private SurfaceView surfaceView;
+    private ViewGroup stockHost;
+
+    boolean prepareCn7Host() {
+        stockHost = Cn7CameraHost.find(mainHandler);
+        return stockHost != null;
+    }
     private int engineGen;
     private SurfaceTexture activeSurfaceTexture;
     private Camera activeCamera;
@@ -275,7 +282,7 @@ public final class VavLiveGlBridge {
             }
             final SurfaceView sv = new SurfaceView(ctx);
             sv.getHolder().setFormat(VavGlEngine.get().preferredPixelFormat());
-            sv.setZOrderOnTop(true);
+            if (!cfg.cn7StockUi) sv.setZOrderOnTop(true);
             sv.getHolder().addCallback(new SurfaceHolder.Callback() {
                 @Override
                 public void surfaceCreated(SurfaceHolder holder) {
@@ -297,6 +304,38 @@ public final class VavLiveGlBridge {
                 }
             });
 
+            if (cfg.cn7StockUi) {
+                sv.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    public void onViewAttachedToWindow(View v) {}
+                    public void onViewDetachedFromWindow(View v) {
+                        if (stopped) return;
+                        mainHandler.post(new Runnable() {
+                            public void run() {
+                                if (!stopped && sv.getWindowToken() == null) RearCameraHooks.cn7HostDetached(sess);
+                            }
+                        });
+                    }
+                });
+                synchronized (lock) {
+                    if (stopped) return;
+                    surfaceView = sv;
+                    Cn7CameraHost.attach(stockHost, sv);
+                }
+                this.overlayAttachedAtMs = SystemClock.uptimeMillis();
+                sess.addEvent("cn7_stock_ui media_overlay=1780x720@140,0");
+                mainHandler.postDelayed(new Runnable() {
+                    public void run() {
+                        if (stopped) return;
+                        int[] origin = new int[2];
+                        sv.getLocationOnScreen(origin);
+                        if (origin[0] != 140 || origin[1] != 0 || sv.getWidth() != 1780 || sv.getHeight() != 720
+                                || !sv.isShown() || !sv.getHolder().getSurface().isValid()) {
+                            triggerFallbackAsync(fallbackHandler, "cn7_surface_unavailable");
+                        }
+                    }
+                }, 750L);
+                return;
+            }
             int reqType = (forceAboveStock || "above_split".equals(cfg.overlayLayer))
                     ? TYPE_SPLIT_FLOATING_OVERLAY
                     : TYPE_REAR_CAMERA_OVERLAY;
@@ -768,6 +807,9 @@ public final class VavLiveGlBridge {
                 public void run() {
                     try {
                         sv.setVisibility(View.INVISIBLE);
+                        if (wm == null && sv.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) sv.getParent()).removeView(sv);
+                        }
                     } catch (Throwable ignored) {}
                 }
             };

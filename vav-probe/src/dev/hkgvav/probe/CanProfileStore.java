@@ -87,12 +87,16 @@ public final class CanProfileStore {
         public VehicleProfile resolve(VehicleProfile geomBase) {
             if (!"learned".equalsIgnoreCase(source) && !"learned".equalsIgnoreCase(profileId)) {
                 VehicleProfile builtin = VehicleProfile.findById(profileId);
+                if (geomBase == VehicleProfile.CN7 && builtin == VehicleProfile.IKPE2) return geomBase;
+                if (builtin == VehicleProfile.CN7 && geomBase != null && geomBase != VehicleProfile.CN7) {
+                    return geomBase;
+                }
                 if (builtin != null) {
                     return builtin;
                 }
             }
             VehicleProfile base = (geomBase != null) ? geomBase : VehicleProfile.NIRO_EV;
-            return base.withCanMap(
+            VehicleProfile learned = base.withCanMap(
                     "learned",
                     String.format(Locale.US, "Learned CAN (WHL 0x%02X / SAS 0x%02X / GEAR 0x%02X)",
                             fnWhl, fnSas, fnGear),
@@ -108,6 +112,9 @@ public final class CanProfileStore {
                     gearValD,
                     sasSign,
                     true);
+            // Old learned profiles could pick a speed-dependent nibble of 0x5E.
+            if (base == VehicleProfile.CN7 && !base.matchesCanMap(learned)) return base;
+            return learned;
         }
     }
 

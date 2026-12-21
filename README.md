@@ -1,4 +1,4 @@
-# HKG Virtual Around View (`vav-probe` v0.5.23)
+# HKG Virtual Around View (`vav-probe` v0.5.24)
 
 기아 니로 EV(`DE22EV.KOR.S5W_M`, Gen5W Android 4.4.2 API 19, `1920x720@60fps`, Mali-400 MP2 OpenGL ES 2.0) 순정 헤드유닛에서 **후방카메라 1개 기반 실시간 가상 어라운드뷰(VisioPark 1 스타일 시간차 BEV 모자이킹)**를 구현한 **HMG-API / NEMESIS 패키지**입니다.
 
@@ -13,7 +13,7 @@
 | [설치 · 빌드 · PC 도구](docs/install.md) | HMG-API / NEMESIS USB 설치, PowerShell 빌드, 오프라인 분석 도구 |
 | [모듈 설정 가이드](docs/settings.md) | `vav-probe/settings.json` 및 차량 내 대시보드 앱(`어라운드뷰 설정`) 27개 옵션 안내 |
 | [시뮬레이션 및 실차 검증](docs/simulation.md) | `v0.5.17/v0.5.18` 전·후 비교, `v0.5.12` 튜닝 분석, `v0.5.9` vs `v0.5.10` 실차 비교, BEV 모자이크·캘리브레이션 결과 |
-| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.23` 상세 변경사항 및 실차 성능 지표 |
+| [버전별 변경 이력](docs/changelog.md) | `v0.5.0` ~ `v0.5.24` 상세 변경사항 및 실차 성능 지표 |
 
 ---
 
@@ -33,7 +33,15 @@
 
 ---
 
-## 최신 버전 하이라이트 (`v0.5.23`)
+## v0.5.24 아반떼 CN7 호환성 업데이트
+
+**CN7의 후측방 경고 표시와 주행 중 자동 종료는 실차 검증 전입니다.** 경고 표시가 확인되기 전에는 순정 화면을 사용하는 **순정+CAN** 모드를 권장합니다. VAV의 우측 탑뷰는 이전에 촬영한 바닥을 합성하므로 현재 장애물의 위치를 보장하지 않습니다.
+
+- CN7에서는 순정 카메라 창의 UI 아래에 영상을 배치합니다. 창 구조를 확인할 수 없으면 순정 미리보기를 유지합니다.
+- 차량 CAN 프로파일은 **자동**을 선택하세요. `CN7.` 제품명에서 전용 `cn7` 보정을 선택하며, G70과 동일한 기어 신호를 읽습니다. 녹화 중 표시가 반복해서 지연되면 녹화 빈도를 낮춥니다.
+- [Cal Studio에서 CN7 영상과 로그 열기](docs/install.md#cn7-cal-studio) · [적용 범위와 검증 내역](docs/changelog.md)
+
+## 이전 버전 하이라이트
 
 - **흰 주차선/빨간 바닥 경계 침식 해소 (`v0.5.23`, [VavGlRenderer](vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java) + [cal_studio.py](tools/cal_studio.py))**:
   - `rSolid` 가드 도입 후 흰 주차선과 빨간 바닥 경계의 흰 픽셀이 `isRD` 이웃 팽창으로 깎여 사선 톱니로 끊기던 현상을 무채색 밝은 픽셀(`isNW`) 보호 조건으로 해결했습니다 (`214516_01@70s` 기준 빨간 바닥 인접 흰 주차선 삭제율 `99.5% → 0.0%`, 적색 PGS 유도선 코어 `100.0%` 차단 유지).
@@ -137,7 +145,7 @@
 
 ## 빠른 시작 (HMG-API USB 설치)
 
-1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.20-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.20.zip`, `USB:\VAV_PROBE\.keep`).
+1. [GitHub Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases/tag/v0.5.24)에서 `vav-probe-0.5.24-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다 (`USB:\HMGAPI\updates\vav-probe-0.5.24.zip`, `USB:\VAV_PROBE\.keep`).
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 3. 설치 후 전체 앱 메뉴(또는 ★ 사용자 버튼 설정)에서 **어라운드뷰 설정**을 열어 튜닝할 수 있으며, NEMESIS 설치 및 소스 빌드 방법은 [상세 설치·빌드 가이드](docs/install.md)를 참고하세요.
 

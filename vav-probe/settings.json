@@ -81,7 +81,7 @@
       "options": [
         { "value": "auto", "title": "Auto-detect (Recommended — DE22EV / IKPE2 / CN7 / Learned)" },
         { "value": "de22ev", "title": "Fixed DE22EV (0x29 / 0x46 / 0x21)" },
-        { "value": "ikpe2", "title": "Fixed IKPE2 / CN7 (0x6E / 0x53 / 0x5E)" },
+        { "value": "ikpe2", "title": "Fixed IKPE2 (G70). For CN7 choose Auto." },
         { "value": "learned", "title": "Use learned CAN profile (auto_can_profile.json)" }
       ]
     },

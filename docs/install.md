@@ -6,20 +6,36 @@
 
 ## 설치 방법
 
+> CN7의 후측방 경고 표시와 자동 종료는 실차 검증 전입니다. 순정 화면을 유지하려면 정차 상태에서 **어라운드뷰 설정 → 동작 모드 → 순정+CAN**을 선택하세요. 모듈을 완전히 해제하려면 HMG-API에서 비활성화하고 변경 사항을 적용하세요.
+
 ### 방법 A: HMG-API USB 업데이트 (권장)
 
-1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.23-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
-   - `USB:\HMGAPI\updates\vav-probe-0.5.23.zip`
+1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.24-hmgapi-usb.zip`을 받아 FAT32/exFAT USB 루트에 압축 해제합니다.
+   - `USB:\HMGAPI\updates\vav-probe-0.5.24.zip`
    - `USB:\VAV_PROBE\.keep`
 2. 차량 USB 포트에 연결하고 **HMG-API** 앱에서 **Check USB updates** -> **Apply changes**를 실행합니다.
 3. 적용 후 순정 전체 앱 메뉴 또는 핸들 사용자 버튼(★)에서 **어라운드뷰 설정** 대시보드 앱을 바로 실행할 수 있습니다.
 
 ### 방법 B: NEMESIS USB 자동 설치
 
-1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.23-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
+1. [Releases](https://github.com/GRT47/HKG_5W_VirtualAroundView/releases)에서 `vav-probe-0.5.24-nemesis.zip`을 FAT32/exFAT USB 루트에 압축 해제합니다.
 2. 차량 USB 포트에 연결해 NEMESIS 설치를 진행하고, 로그 동기화가 필요하면 USB 루트에 `VAV_PROBE` 폴더를 유지합니다.
 
 ---
+
+## CN7 Cal Studio
+
+1. [v0.5.24 소스](https://github.com/GRT47/HKG_5W_VirtualAroundView/archive/refs/tags/v0.5.24.zip)를 풀고 Windows PowerShell에서 프로젝트 루트로 이동합니다. USB의 `VAV_PROBE` 폴더는 PC에 복사해 사용합니다.
+2. 아래 명령으로 필요한 패키지를 설치하고 편집기를 엽니다. 웹 브라우저가 자동으로 열리지 않으면 [로컬 편집기](http://127.0.0.1:8765)를 엽니다.
+
+   ```powershell
+   python -m pip install numpy pillow scipy av
+   python tools/cal_studio.py
+   ```
+
+3. **MP4+CAN**을 눌러 `recordings`의 영상과 같은 주행 세션의 `telemetry.csv`, `probe_report.txt`를 선택하고 **페어 불러오기**를 누릅니다. 보고서에 적힌 녹화 파일명이 영상과 같아야 합니다. 보고서를 함께 넣으면 CN7과 G70을 구분하고 실제 녹화 시작 시차를 읽습니다.
+4. **Hyundai Avante CN7 (2020)**이 선택됐는지 확인합니다. 주차선이 뚜렷한 시점에서 피치로 좌우 선의 평행도를, 요로 수평선의 기울기를 조절합니다. 한 번에 한 값만 작게 바꾸고 **모자이크 재합성**으로 전진과 후진에서 선이 겹치는지도 비교합니다. 화면 한 장에서 좋아진 값이 다른 시점에도 맞는지 확인합니다.
+5. **cal_override.json 저장**을 누릅니다. `profile_id`가 `cn7`인지 확인하고, 기존 파일은 백업한 뒤 USB의 `VAV_PROBE\cal_override.json`에 저장합니다. 차량의 CAN 프로파일은 **자동**을 사용합니다. 이전 `ikpe2` 전용 파일은 `cn7`에 적용되지 않습니다.
 
 ## 소스 빌드 방법 (Windows PowerShell)
 
@@ -33,9 +49,9 @@ powershell -ExecutionPolicy Bypass -File scripts\package-usb.ps1
 
 | 파일명 | 용도 |
 |---|---|
-| `vav-probe-0.5.23-hmgapi-usb.zip` | HMG-API 앱의 **Check USB updates**로 설치 |
-| `vav-probe-0.5.23-nemesis.zip` | NEMESIS USB 자동 설치 |
-| `vav-probe-0.5.23-nemesis-package.zip` | 단일 NEMESIS 패키지 아카이브 |
+| `vav-probe-0.5.24-hmgapi-usb.zip` | HMG-API 앱의 **Check USB updates**로 설치 |
+| `vav-probe-0.5.24-nemesis.zip` | NEMESIS USB 자동 설치 |
+| `vav-probe-0.5.24-nemesis-package.zip` | 단일 NEMESIS 패키지 아카이브 |
 
 ---
 

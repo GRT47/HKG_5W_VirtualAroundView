@@ -106,7 +106,7 @@ nm_py = os.path.join(sdk_dir, "bin", "nemesis-meta.py")
 mod_json_path = os.path.join(mod_dir, "mod.json")
 
 pkg_ver = subprocess.check_output([sys.executable, nv_py, ver], text=True).strip()
-depends = subprocess.check_output([sys.executable, nm_py, "depends", pkg_id, "hmgapi@>=1.0", "--mod", mod_json_path], text=True).strip()
+depends = subprocess.check_output([sys.executable, "-X", "utf8", nm_py, "depends", pkg_id, "hmgapi@>=1.0", "--mod", mod_json_path], text=True).strip()
 
 vars_map = {
     "ID": mid,
@@ -192,6 +192,8 @@ readme_usb = (
     "[실차 동작 확인]\n"
     "1. 기본 모드(vav_live_gl): R단 변속 시 좌측 1140x720 라이브 후방카메라 +\n"
     "   우측 640x720 실시간 Virtual Around View 탑뷰가 즉시 표시됩니다.\n"
+    "   CN7에서는 순정 창 구조가 호환될 때만 VAV를 표시합니다. 경고 표시와 자동 종료는 실차 확인 전입니다.\n"
+    "   순정 화면이 필요하면 동작 모드에서 '순정+CAN'을 선택하세요.\n"
     "2. 전체 앱 메뉴 또는 핸들 사용자 버튼(★)에서 '어라운드뷰 설정' 앱을 열면\n"
     "   재부팅 없이 조향비·요 트림·녹화·콜드부팅·준비완료 알림 등 27개 설정을 즉시 제어할 수 있습니다.\n"
     "3. 만약 3초 이내 프레임이 0개이면 자동으로 순정 후방카메라 화면으로 안전 복구되며,\n"
@@ -243,5 +245,11 @@ finally:
     shutil.rmtree(tmp_dir, ignore_errors=True)
 '@
 
-$pyPkg | python -
+$previousOutputEncoding = $OutputEncoding
+try {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $pyPkg | python -X utf8 -
+} finally {
+    $OutputEncoding = $previousOutputEncoding
+}
 if ($LASTEXITCODE -ne 0) { throw "USB packaging failed" }

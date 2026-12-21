@@ -93,7 +93,7 @@ public final class DashboardModel {
                 "auto",
                 opt("auto", "자동", "자동 감지 (권장 — DE22EV/IKPE2/CN7/학습값)"),
                 opt("de22ev", "DE22EV", "고정 DE22EV (0x29/0x46/0x21)"),
-                opt("ikpe2", "IKPE2", "고정 IKPE2/CN7 (0x6E/0x53/0x5E)"),
+                opt("ikpe2", "IKPE2", "고정 G70 (CN7은 자동 선택)"),
                 opt("learned", "학습값", "학습된 프로파일 사용")));
 
         list.add(toggle("can_learn_mode", CAT_TUNING,

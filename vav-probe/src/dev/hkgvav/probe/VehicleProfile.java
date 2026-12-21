@@ -100,6 +100,19 @@ public final class VehicleProfile {
             false
     );
 
+    // The 2020 CN7 shares IKPE2 CAN IDs. Select by product only, never by bus traffic alone.
+    // Wheelbase and 16-inch tracks from the CN7 manual. Optical values remain a starting point.
+    public static final VehicleProfile CN7 = new VehicleProfile(
+            "cn7", "Hyundai Avante CN7 (2020 / tcc897x)",
+            0x6E, 0x53, 0x5E, 2, 1, 0, -1,
+            DEFAULT_GEAR_P, DEFAULT_GEAR_R, DEFAULT_GEAR_N, DEFAULT_GEAR_D, 1,
+            -1, -1, -1,
+            2.720, 1.585, 1.596, IKPE2.effectiveRearTrackM,
+            IKPE2.rearOverhangM, IKPE2.frontOverhangM, IKPE2.widthMirrorsM, IKPE2.defaultSteerRatio,
+            IKPE2.fx, IKPE2.fy, IKPE2.k1, IKPE2.k2, IKPE2.cx, IKPE2.cy,
+            IKPE2.pitchDeg, IKPE2.rollDeg, IKPE2.yawDeg, IKPE2.camZ, IKPE2.camX,
+            IKPE2.minVPx, IKPE2.bumperVEdge, IKPE2.bumperVArch, false, false);
+
     public static final VehicleProfile[] ALL_PROFILES = new VehicleProfile[] {
             NIRO_EV,
             IKPE2
@@ -289,6 +302,7 @@ public final class VehicleProfile {
             return null;
         }
         String needle = id.trim().toLowerCase(Locale.US);
+        if ("cn7".equals(needle)) return CN7;
         for (int i = 0; i < ALL_PROFILES.length; i++) {
             if (ALL_PROFILES[i].id.equals(needle)) {
                 return ALL_PROFILES[i];
@@ -328,10 +342,19 @@ public final class VehicleProfile {
     public static VehicleProfile forDevice(String buildProduct, String boardPlatform) {
         String prod = (buildProduct == null) ? "" : buildProduct.trim().toLowerCase(Locale.US);
         String plat = (boardPlatform == null) ? "" : boardPlatform.trim().toLowerCase(Locale.US);
+        if ("cn7".equals(prod) || prod.startsWith("cn7.")) return CN7;
         if (prod.startsWith("ikpe") || prod.contains("ikpe2") || plat.contains("tcc803")) {
             return IKPE2;
         }
         return NIRO_EV;
+    }
+
+    public boolean matchesCanMap(VehicleProfile other) {
+        return other != null && fnWhlSpd11 == other.fnWhlSpd11 && fnSas11 == other.fnSas11
+                && sasSign == other.sasSign && fnGear == other.fnGear
+                && gearMinLen == other.gearMinLen && gearByteIndex == other.gearByteIndex && gearBitShift == other.gearBitShift
+                && gearValP == other.gearValP && gearValR == other.gearValR
+                && gearValN == other.gearValN && gearValD == other.gearValD;
     }
 
     public int decodeGear(int fn, byte[] buf, int off, int len) {
@@ -339,7 +362,7 @@ public final class VehicleProfile {
             return -1;
         }
         int idx = off + gearByteIndex;
-        if (idx >= buf.length) {
+        if (gearByteIndex >= len || idx < off || idx >= buf.length) {
             return -1;
         }
         int raw = (buf[idx] >> gearBitShift) & 0x0F;

@@ -772,6 +772,7 @@ public final class VavGlEngine {
                         detachEncoderOnGlThread("encoder_stopped");
                     } else if (!recFboPending) {
                         long nowNs = System.nanoTime();
+                        rec.notePreviewRender(nowNs);
                         if ((!didFuse || rec.isOverdue(nowNs)) && rec.shouldAcceptFrame(nowNs)) {
                             if (renderer.drawEncoderFrameToFbo(rec.width(), rec.height())) {
                                 recFboPending = true;

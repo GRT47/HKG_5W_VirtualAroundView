@@ -45,6 +45,7 @@ public final class RearCameraHooks {
     private static final OnlineSteerCalibrator AUTO_CAL = new OnlineSteerCalibrator();
     private static final CanSignals BG_CAL_SIGNALS = new CanSignals(VehicleProfile.NIRO_EV, true);
     private static volatile VehicleProfile activeProfile = VehicleProfile.NIRO_EV;
+    private static volatile boolean cn7;
     private static volatile VehicleProfile learnedCanProfile;
     private static volatile String lastCalOverrideSig = "";
     private static volatile long lastAutoCalSaveMs = 0L;
@@ -91,6 +92,8 @@ public final class RearCameraHooks {
     private static volatile boolean installed;
 
     private static volatile RearCamera activeCamera;
+    // The CN7 OEM handle is released at handover. The later OEM release must not release it twice.
+    private static volatile RearCamera releasedCn7Camera;
     private static volatile RearCamera cachedShellRearCam;
     private static volatile RearCamera fallbackRearCam;
     private static volatile RearCamera id1OpenedCamera;
@@ -146,6 +149,7 @@ public final class RearCameraHooks {
         syncFileLogging(mod);
         setCameraActiveFlag(false);
         final VehicleProfile detectedProfile = SystemInspector.detectVehicleProfile();
+        cn7 = detectedProfile == VehicleProfile.CN7;
         final String canMode = normalizeCanProfileMode(mod.settingString("can_profile_mode", "auto"));
         final CanProfileStore.StoredCanProfile stored = CanProfileStore.load(AUTO_CAN_PROFILE_FILE);
         VehicleProfile initialProfile = detectedProfile;
@@ -165,13 +169,19 @@ public final class RearCameraHooks {
             initialProfile = VehicleProfile.IKPE2;
         }
         final boolean autoEnabled = "auto".equals(canMode);
+        if (cn7 && autoEnabled) {
+            initialProfile = VehicleProfile.CN7;
+            if (stored == null || (!"cn7".equals(stored.profileId) && learnedCanProfile == null)) {
+                saveCanProfileAsync(initialProfile, "auto");
+            }
+        }
         activeProfile = initialProfile;
-        BG_CAL_SIGNALS.setAutoDetect(autoEnabled);
+        BG_CAL_SIGNALS.setAutoDetect(autoEnabled && !cn7);
         BG_CAL_SIGNALS.setProfile(initialProfile);
         AUTO_CAL.setVehicleProfile(initialProfile);
         lastCanLearnSetting = mod.settingBoolean("can_learn_mode", false);
         lastCanResetSetting = mod.settingBoolean("can_profile_reset", false);
-        logBoot("RearCameraHooks.install v0.5.23 in " + app.packageName + " (" + app.processName
+        logBoot("RearCameraHooks.install v0.5.24 in " + app.packageName + " (" + app.processName
                 + ") profile=" + initialProfile.id
                 + " canMode=" + canMode
                 + (stored != null ? (" stored=" + stored.source + ":" + stored.profileId) : "")
@@ -290,7 +300,7 @@ public final class RearCameraHooks {
         activeProfile = base;
         BG_CAL_SIGNALS.setLearnedCandidate(null);
         BG_CAL_SIGNALS.setProfile(base);
-        BG_CAL_SIGNALS.setAutoDetect(true);
+        BG_CAL_SIGNALS.setAutoDetect(!cn7);
         AUTO_CAL.setVehicleProfile(base);
         HscanTelemetry hs = sharedHscan;
         if (hs != null) {
@@ -312,6 +322,7 @@ public final class RearCameraHooks {
             }
         });
         logBoot("CAN profile reset: deleted auto_can_profile.json, restarted auto-detect from " + base.id);
+        if (cn7) saveCanProfileAsync(base, "auto");
     }
 
     public static void notifyAutoProfileDetected(VehicleProfile vp) {
@@ -346,7 +357,8 @@ public final class RearCameraHooks {
         VehicleProfile target = activeProfile != null ? activeProfile : SystemInspector.detectVehicleProfile();
         boolean autoEn = false;
         if ("auto".equals(mode)) {
-            autoEn = true;
+            autoEn = !cn7;
+            if (cn7) target = VehicleProfile.CN7;
         } else if ("de22ev".equals(mode)) {
             target = VehicleProfile.NIRO_EV;
         } else if ("ikpe2".equals(mode)) {
@@ -491,7 +503,7 @@ public final class RearCameraHooks {
             });
             return;
         }
-        CanLearner l = new CanLearner();
+        CanLearner l = new CanLearner(cn7 ? VehicleProfile.CN7 : null);
         l.start(SystemClock.uptimeMillis());
         activeLearner = l;
         lastLearnStatusWritten = "";
@@ -541,6 +553,8 @@ public final class RearCameraHooks {
                     ModContext mod = modCtx;
                     if (mod == null || !mod.enabled()) return;
                     String mode = mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE);
+                    // Keep OEM open/parameters and wait for its warning UI to attach.
+                    if (cn7 && DEFAULT_CAPTURE_MODE.equals(mode)) return;
                     if (DEFAULT_CAPTURE_MODE.equals(mode)
                             && (cachedShellRearCam == null || cachedStockParams == null)
                             && isColdBootPrewarmEnabled()) {
@@ -596,6 +610,7 @@ public final class RearCameraHooks {
                     if (res instanceof RearCamera) {
                         pendingOpenOutMs = SystemClock.uptimeMillis();
                         RearCamera rc = (RearCamera) res;
+                        if (rc == releasedCn7Camera) releasedCn7Camera = null;
                         cachedShellRearCam = rc;
                         activeCamera = rc;
                         replacedByStdCam = false;
@@ -618,7 +633,7 @@ public final class RearCameraHooks {
                         ModContext mod = modCtx;
                         if (mod != null && mod.enabled()
                                 && DEFAULT_CAPTURE_MODE.equals(mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE))
-                                && res != id1OpenedCamera) {
+                                && res != id1OpenedCamera && !cn7) {
                             startLiveAtOpen(rc, true, "open.after");
                         }
                     }
@@ -874,8 +889,12 @@ public final class RearCameraHooks {
             @Override
             protected void beforeHookedMethod(Param param) {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
-                if (param.thisObject != activeCamera) return;
-                boolean handled = replacedByStdCam || glOwnedCamera;
+                boolean retired = cn7 && param.thisObject == releasedCn7Camera;
+                if (param.thisObject != activeCamera || (retired && activeSession == null)) {
+                    if (retired) param.setResult(null);
+                    return;
+                }
+                boolean handled = retired || replacedByStdCam || glOwnedCamera;
                 try {
                     stopEverything("stopPreview", false);
                 } catch (Throwable t) {
@@ -891,8 +910,13 @@ public final class RearCameraHooks {
             @Override
             protected void beforeHookedMethod(Param param) {
                 if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
-                if (param.thisObject != activeCamera) return;
-                boolean handled = replacedByStdCam || glOwnedCamera;
+                boolean retired = cn7 && param.thisObject == releasedCn7Camera;
+                if (retired) releasedCn7Camera = null;
+                if (param.thisObject != activeCamera) {
+                    if (retired) param.setResult(null);
+                    return;
+                }
+                boolean handled = retired || replacedByStdCam || glOwnedCamera;
                 try {
                     stopEverything("release", false);
                     activeCamera = null;
@@ -974,6 +998,7 @@ public final class RearCameraHooks {
     }
 
     private static boolean isColdBootPrewarmEnabled() {
+        if (cn7) return false;
         ModContext mod = modCtx;
         return mod != null && mod.enabled()
                 && DEFAULT_CAPTURE_MODE.equals(mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE))
@@ -1244,6 +1269,7 @@ public final class RearCameraHooks {
     }
 
     private static void scheduleGearRPreOpen(final long gearRMs) {
+        if (cn7) return;
         if (bgInvalidWhlStreak >= OdometryTracker.CAN_INCOMPAT_THRESHOLD) {
             return;
         }
@@ -1450,6 +1476,15 @@ public final class RearCameraHooks {
 
         Context ctx = loadedApp != null ? loadedApp.context : null;
         final ProbeSession.Config cfg = readConfig(mod);
+        VavLiveGlBridge liveBridge = null;
+        if (DEFAULT_CAPTURE_MODE.equals(cfg.captureMode)) {
+            liveBridge = new VavLiveGlBridge();
+            if (cfg.cn7StockUi && (!liveBridge.prepareCn7Host() || lastOverlayX != 140
+                    || lastOverlayY != 0 || lastStockW != 1140 || lastStockH != 720)) {
+                logBoot("cn7_stock_passthrough: unsupported RearCamera host or layout");
+                return false;
+            }
+        }
         setCameraActiveFlag(true);
         if (!isCanLearning()) ReadyBanner.dismiss();
         final boolean liveMode = DEFAULT_CAPTURE_MODE.equals(cfg.captureMode);
@@ -1465,6 +1500,7 @@ public final class RearCameraHooks {
             sess = new ProbeSession(cfg, ctx, cam, w, h, fmt, sharedHscan);
         } catch (Throwable t) {
             logBoot("ProbeSession init err: " + t);
+            setCameraActiveFlag(false);
             return false;
         }
         long startIn = pendingStartInMs > 0L ? pendingStartInMs : SystemClock.uptimeMillis();
@@ -1491,21 +1527,30 @@ public final class RearCameraHooks {
             IN_INTERNAL.set(Boolean.TRUE);
             try {
                 cam.release();
+                if (cfg.cn7StockUi) releasedCn7Camera = cam;
                 logBoot("released stock RearCamera(0) for VavLiveGl");
             } catch (Throwable t) {
                 logBoot("stock RearCamera release err: " + t);
+                if (cfg.cn7StockUi) {
+                    stopEverything("cn7_oem_release_failed", false);
+                    return false;
+                }
             } finally {
                 IN_INTERNAL.set(Boolean.FALSE);
             }
 
-            SplitScreenGuard.onVavStart(ctx, sess);
-            VavLiveGlBridge vb = new VavLiveGlBridge();
-            if (vb.start(ctx, sess, cfg, lastOverlayX, lastOverlayY, 35L, true, makeFallbackHandler(sess))) {
-                vavLiveBridge = vb;
-                replacedByStdCam = true;
-                glOwnedCamera = false;
-                logBoot("vav_live_gl active: " + sess.sessionDir().getName());
-                return true;
+            if (!cfg.cn7StockUi) SplitScreenGuard.onVavStart(ctx, sess);
+            VavLiveGlBridge vb = liveBridge;
+            vavLiveBridge = vb;
+            replacedByStdCam = true;
+            glOwnedCamera = false;
+            try {
+                if (vb.start(ctx, sess, cfg, lastOverlayX, lastOverlayY, 35L, true, makeFallbackHandler(sess))) {
+                    logBoot("vav_live_gl active: " + sess.sessionDir().getName());
+                    return true;
+                }
+            } catch (Throwable t) {
+                logBoot("preview bridge start err: " + t);
             }
             restoreStockDirectDisplay(sess, "vav_live_start_failed");
             return true;
@@ -1724,6 +1769,28 @@ public final class RearCameraHooks {
         }
     }
 
+    static synchronized void cn7HostDetached(ProbeSession expected) {
+        if (cn7 && activeSession == expected && vavLiveBridge != null) {
+            stopEverything("cn7_stock_window_detached", false);
+        }
+    }
+
+    static void checkCn7Exit(final ProbeSession expected) {
+        MAIN_HANDLER.post(new Runnable() {
+            public void run() {
+                synchronized (RearCameraHooks.class) {
+                    HscanTelemetry hs = sharedHscan;
+                    if (!cn7 || activeSession != expected || !expected.isActive()
+                            || vavLiveBridge == null || hs == null) return;
+                    int stock = safeGear();
+                    if (expected.canEndCn7Preview(hs.currentGear(), stock, SystemClock.uptimeMillis())) {
+                        stopEverything("cn7_drive_stock_off", false);
+                    }
+                }
+            }
+        });
+    }
+
     private static synchronized void stopEverything(String reason, boolean keepPendingIdOpen) {
         reverseUiOpen = false;
         if (!isCanLearning()) ReadyBanner.dismiss();
@@ -1818,7 +1885,7 @@ public final class RearCameraHooks {
         }
         cfg.vehicleProfile = vp;
         cfg.canProfileMode = normalizeCanProfileMode(mod.settingString("can_profile_mode", "auto"));
-        cfg.canAutoDetect = "auto".equals(cfg.canProfileMode);
+        cfg.canAutoDetect = "auto".equals(cfg.canProfileMode) && !cn7;
         cfg.learnedCanProfile = learnedCanProfile;
         cfg.captureMode = mod.settingString("capture_mode", DEFAULT_CAPTURE_MODE);
         cfg.previewSize = mod.settingString("preview_size", "default");
@@ -1848,6 +1915,12 @@ public final class RearCameraHooks {
         cfg.showHudBadge = mod.settingBoolean("show_hud_badge", true);
         cfg.recordVideo = mod.settingBoolean("record_video", false);
         cfg.autoFallback = mod.settingBoolean("auto_fallback", true);
+        cfg.cn7StockUi = cn7 && DEFAULT_CAPTURE_MODE.equals(cfg.captureMode);
+        if (cfg.cn7StockUi) {
+            cfg.layoutMode = "split_1140_640";
+            cfg.overlayLayer = "stock_ui";
+            cfg.autoFallback = true;
+        }
         cfg.coldBootPrewarm = mod.settingBoolean("cold_boot_prewarm", true);
         cfg.showReadyNotice = mod.settingBoolean("show_ready_notice", true);
         cfg.debugLogging = mod.settingBoolean("debug_logging", false);

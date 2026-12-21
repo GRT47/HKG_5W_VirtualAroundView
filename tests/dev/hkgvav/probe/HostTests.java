@@ -211,6 +211,7 @@ public final class HostTests {
         testDashboardModelParity();
         testMultiProfileAutoDetectAndCanLearner();
         testV0522Regressions();
+        testCn7Compatibility();
         testGlslShaderSanity();
         System.out.println("HostTests: ALL PASSED (" + passed + " checks)");
     }
@@ -1161,7 +1162,7 @@ public final class HostTests {
         StringBuilder csvSb = new StringBuilder(160);
         ProbeSession.formatTelemetryCsvRow(csvSb, 1234L, 0x09, cs, 1);
         String expectedCsv = String.format(Locale.US,
-                "1234,0x09,7,1.031,0.005,2.500,12.346,-415.0,12,1.3,18.4,00000000,1\n");
+                "1234,0x09,7,1.031,0.005,2.500,12.346,-415.0,12,1.3,18.4,00000000,1,\n");
         check(expectedCsv.equals(csvSb.toString()),
                 "zero-alloc CSV row exact parity: got=" + csvSb + " exp=" + expectedCsv);
 
@@ -1172,7 +1173,7 @@ public final class HostTests {
         cs.brakeBar = Double.NaN;
         csvSb.setLength(0);
         ProbeSession.formatTelemetryCsvRow(csvSb, 5678L, 0x2F, cs, -1);
-        String expectedNanCsv = "5678,0x2F,7,,,2.500,12.346,0.0,12,0.0,,00000000,-1\n";
+        String expectedNanCsv = "5678,0x2F,7,,,2.500,12.346,0.0,12,0.0,,00000000,-1,\n";
         check(expectedNanCsv.equals(csvSb.toString()),
                 "zero-alloc CSV NaN/sign handling: got=" + csvSb);
 
@@ -1551,6 +1552,69 @@ public final class HostTests {
         System.out.println("HostTests: DashboardModel parity (27/27 settings) OK");
     }
 
+    private static void testCn7Compatibility() {
+        VehicleProfile car = VehicleProfile.forDevice("CN7.KOR.0000.V039.001.260902", "tcc897x");
+        check(car == VehicleProfile.CN7 && car.wheelbaseM == 2.720, "CN7 product profile");
+        check(VehicleProfile.forDevice("CN7HEV.OTHER", "tcc897x") != car, "avoid product prefix collision");
+        check(car.matchesCanMap(VehicleProfile.IKPE2) && !car.sameGeometryAs(VehicleProfile.IKPE2),
+                "shared CAN, separate geometry");
+        String json = "{\"profile_id\":\"cn7\",\"fx\":489}";
+        check(CalibrationOverride.parseAndApply(car, json).fx == 489f, "CN7 optics accepted");
+        check(CalibrationOverride.parseAndApply(VehicleProfile.IKPE2, json) == VehicleProfile.IKPE2,
+                "CN7 calibration must not leak to G70");
+        CanProfileStore.StoredCanProfile stale = new CanProfileStore.StoredCanProfile(
+                "learned", "learned", 110, 83, 94, 6, 5, 0, 0, 7, 6, 5, 1, 10);
+        check(stale.resolve(car) == car, "ignore conflicting learned gear position on CN7");
+        check(stale.resolve(VehicleProfile.NIRO_EV).isLearned, "unknown cars can still learn");
+        check(CanProfileStore.StoredCanProfile.fromProfile(VehicleProfile.IKPE2, "auto", 1).resolve(car) == car,
+                "migrate saved IKPE2 on CN7");
+        CanSignals sig = new CanSignals(car, false);
+        int[] selector = {0x87, 0x86, 0x85, 0x86, 0x87, 0x80, 0x8e};
+        int[] expected = {7, 6, 5, 6, 7, 0, 14};
+        for (int i = 0; i < selector.length; i++) {
+            byte[] raw = {0, (byte) selector[i], 8, -1, 58, (byte) (i * 31), 0, 4};
+            sig.onRecord(94, raw, 0, raw.length, i * 87L);
+            check(sig.snapshot().gear == expected[i] && sig.snapshot().rawGearByte == selector[i], "CN7 selector " + i);
+        }
+        StringBuilder row = new StringBuilder();
+        ProbeSession.formatTelemetryCsvRow(row, 100, 94, sig.snapshot(), 0);
+        check(row.toString().endsWith(",0,0x8E\n"), "full raw byte in CSV");
+        check(car.matchesCanMap(runCanLearnerScenario(94, 1, 0, 0, 7, 6, 5, 83, 1, 110, car)),
+                "CN7 learner ignores rear UI active in N/D");
+
+        Cn7PreviewPolicy guard = new Cn7PreviewPolicy();
+        CanSignals.Snapshot s = new CanSignals.Snapshot();
+        s.whlFl = s.whlFr = s.whlRl = s.whlRr = 10.25;
+        for (int gear : new int[]{7, 6, 14, 0}) {
+            s.gear = gear;
+            guard.gear(gear, 1, 50);
+            check(!guard.wheels(s, 50) && !guard.wheels(s, 60), "never exit gear " + gear);
+        }
+        s.gear = 5;
+        guard.gear(5, 1, 100);
+        check(!guard.wheels(s, 100) && !guard.wheels(s, 100), "no duplicate speed samples");
+        s.whlFl = Double.NaN;
+        check(!guard.wheels(s, 155), "invalid front resets confirmation");
+        s.whlFl = 10.25;
+        guard.gear(5, 1, 200);
+        check(!guard.wheels(s, 200) && guard.wheels(s, 290), "two valid D samples");
+        check(!guard.canExit(5, 1, 300) && !guard.canExit(5, -1, 300), "OEM active or unknown");
+        check(!guard.canExit(7, 0, 300) && !guard.canExit(5, 0, 700), "R and stale blocked");
+        check(guard.canExit(5, 0, 300), "OEM off with fresh forward motion");
+        guard.gear(7, 0, 305);
+        check(!guard.canExit(5, 0, 310), "cancel queued exit on R");
+        guard.gear(5, 1, 420);
+        s.whlFl = s.whlFr = s.whlRl = s.whlRr = 9.99;
+        check(!guard.wheels(s, 420) && !guard.wheels(s, 490), "no exit below threshold");
+        RecordingPolicy.PreviewPacing pace = new RecordingPolicy.PreviewPacing();
+        long nominal = RecordingPolicy.MIN_FRAME_INTERVAL_NS;
+        check(pace.onRender(0) == nominal && pace.onRender(100000000) == nominal, "isolated delay");
+        check(pace.onRender(200000000) == 2 * nominal, "reduce recorder after long intervals");
+        for (long n = 233000000; n < 3300000000L; n += 33000000) pace.onRender(n);
+        check(pace.onRender(3300000000L) == nominal, "recorder recovers after smooth preview");
+        System.out.println("HostTests: CN7 profile, learning, exit and recording pacing OK");
+    }
+
     private static void testV0522Regressions() throws Exception {
         String glSrc = readTextUtf8(new File("vav-probe/src/dev/hkgvav/probe/VavGlRenderer.java"));
         check(!glSrc.contains("isRB("), "VavGlRenderer no longer uses broad isRB()");
@@ -1733,7 +1797,7 @@ public final class HostTests {
     private static VehicleProfile runCanLearnerScenario(
             int fnGear, int gByte, int gShift, int vP, int vR, int vN, int vD,
             int fnSas, int trueSasSign, int fnWhl, VehicleProfile base) {
-        CanLearner lr = new CanLearner();
+        CanLearner lr = new CanLearner(base == VehicleProfile.CN7 ? base : null);
         long t = 1000L;
         lr.start(t);
         int noiseFn = 0x1A;
@@ -1757,8 +1821,10 @@ public final class HostTests {
                 revActive = true;
             } else if (st == CanLearner.STEP_GEAR_N) {
                 gVal = vN;
+                revActive = base == VehicleProfile.CN7;
             } else if (st == CanLearner.STEP_GEAR_D) {
                 gVal = vD;
+                revActive = base == VehicleProfile.CN7;
             } else if (st == CanLearner.STEP_SAS_CENTER) {
                 sasPhysDeg = 0.0;
             } else if (st == CanLearner.STEP_SAS_LEFT) {

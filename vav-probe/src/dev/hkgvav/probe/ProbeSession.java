@@ -32,6 +32,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         public volatile VehicleProfile vehicleProfile = VehicleProfile.NIRO_EV;
         public String canProfileMode = "auto";
         public boolean canAutoDetect = true;
+        public boolean cn7StockUi;
         public VehicleProfile learnedCanProfile = null;
         public String layoutMode = "split_1140_640";
         public String overlayLayer = "rear_camera";
@@ -132,6 +133,12 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
     private volatile String stopReason = "";
     private volatile String systemDiag = "";
     private volatile boolean canIncompatLogged;
+    private final Cn7PreviewPolicy cn7Exit = new Cn7PreviewPolicy();
+    private boolean loggedCn7Speed;
+
+    boolean canEndCn7Preview(int currentGear, int stock, long now) {
+        return cfg.cn7StockUi && cn7Exit.canExit(currentGear, stock, now);
+    }
 
     public ProbeSession(Config cfg, Context ctx, RearCamera cam, int w, int h, int format) throws IOException {
         this(cfg, ctx, cam, w, h, format, null);
@@ -200,7 +207,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
             }
 
             this.telemetryCsv = new BufferedOutputStream(new FileOutputStream(new File(sessionDir, "telemetry.csv")), 16384);
-            this.telemetryCsv.write("t_ms,fn_hex,gear,whl_fl,whl_fr,whl_rl,whl_rr,sas_deg,sas_spd,ev_spd_kph,brake_bar,pas11_hex,rear_gear_api\n".getBytes("US-ASCII"));
+            this.telemetryCsv.write("t_ms,fn_hex,gear,whl_fl,whl_fr,whl_rl,whl_rr,sas_deg,sas_spd,ev_spd_kph,brake_bar,pas11_hex,rear_gear_api,gear_byte_raw\n".getBytes("US-ASCII"));
         }
         this.active = true;
 
@@ -471,7 +478,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                     if (rSt == RecordingPolicy.REC_STATE_RECORDING) hudSb.append("REC | ");
                     else if (rSt == RecordingPolicy.REC_STATE_SAVING) hudSb.append("SAVE | ");
                     else if (rSt == RecordingPolicy.REC_STATE_SAVED) hudSb.append("USB.. | ");
-                    hudSb.append("VAV 0.5.23 | A:");
+                    hudSb.append("VAV 0.5.24 | A:");
                     appendFixed(hudSb, perf.liveArrFps(), 0);
                     hudSb.append(" R:");
                     appendFixed(hudSb, perf.liveRenFps(), 0);
@@ -479,7 +486,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                          .append(" | CAN UNSUPPORTED (WHL ERR)");
                     return hudSb.toString();
                 }
-                hudSb.append("VAV 0.5.23 ").append(shortModeTag())
+                hudSb.append("VAV 0.5.24 ").append(shortModeTag())
                      .append(" | RX:").append(rxFrames)
                      .append(" SAVE:").append(savedFrames)
                      .append(" | CAN UNSUPPORTED (WHL ERR)");
@@ -493,7 +500,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                 if (rSt == RecordingPolicy.REC_STATE_RECORDING) hudSb.append("REC | ");
                 else if (rSt == RecordingPolicy.REC_STATE_SAVING) hudSb.append("SAVE | ");
                 else if (rSt == RecordingPolicy.REC_STATE_SAVED) hudSb.append("USB.. | ");
-                hudSb.append("VAV 0.5.23 | A:");
+                hudSb.append("VAV 0.5.24 | A:");
                 appendFixed(hudSb, perf.liveArrFps(), 0);
                 hudSb.append(" R:");
                 appendFixed(hudSb, perf.liveRenFps(), 0);
@@ -513,7 +520,7 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
                 }
                 return hudSb.toString();
             }
-            hudSb.append("VAV 0.5.23 ").append(shortModeTag())
+            hudSb.append("VAV 0.5.24 ").append(shortModeTag())
                  .append(" | RX:").append(rxFrames)
                  .append(" SAVE:").append(savedFrames)
                  .append(" | G:");
@@ -766,20 +773,26 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
             lastReportedGear = s.gear;
             SplitScreenGuard.onGearChanged(s.gear);
         }
-        if (!persistSession) {
-            return;
-        }
-        if (liveMode && writtenBytes > 4L * 1024L * 1024L) {
-            return;
-        }
-        long dt = tMs - t0Ms;
         int rearGear = -1;
-        if (fn == CanSignals.FN_VCU1) {
+        if (fn == CanSignals.FN_VCU1 && (persistSession || cfg.cn7StockUi)) {
             try {
                 rearGear = RearCamera.getGearStatus();
             } catch (Throwable ignored) {
             }
         }
+        if (cfg.cn7StockUi && liveMode && VehicleProfile.CN7.matchesCanMap(sigProf)) {
+            if (fn == CanSignals.FN_VCU1) cn7Exit.gear(s.gear, rearGear, tMs);
+            if (fn == CanSignals.FN_WHL_SPD11 && cn7Exit.wheels(s, tMs)) {
+                if (!loggedCn7Speed) {
+                    loggedCn7Speed = true;
+                    addEvent("cn7_drive_threshold gear=D avg_kph="
+                            + (s.whlFl + s.whlFr + s.whlRl + s.whlRr) * 0.25);
+                }
+                RearCameraHooks.checkCn7Exit(this);
+            }
+        }
+        if (!persistSession || (liveMode && writtenBytes > 4L * 1024L * 1024L)) return;
+        long dt = tMs - t0Ms;
         int wireFn = (s.rawFn >= 0) ? s.rawFn : fn;
         synchronized (this) {
             if (telemetryCsv == null || stopped) return;
@@ -819,7 +832,12 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         appendFixed(sb, s.evSpeedKph, 1);
         sb.append(',');
         appendFixed(sb, s.brakeBar, 1);
-        sb.append(',').append(s.pas11Hex != null ? s.pas11Hex : "").append(',').append(rearGear).append('\n');
+        sb.append(',').append(s.pas11Hex != null ? s.pas11Hex : "").append(',').append(rearGear).append(',');
+        if (s.rawGearByte >= 0) {
+            sb.append("0x");
+            appendHex2(sb, s.rawGearByte);
+        }
+        sb.append('\n');
     }
 
     static void appendHex2(StringBuilder sb, int v) {
@@ -940,11 +958,15 @@ public final class ProbeSession implements HscanTelemetry.RawTap, CanSignals.Tel
         double rxFps = (rxFrames * 1000.0) / durMs;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("=== HKG Virtual Around View v0.5.23 Report ===\n");
+        sb.append("=== HKG Virtual Around View v0.5.24 Report ===\n");
         sb.append("vehicle_profile=").append(cfg.vehicleProfile.id)
                 .append(" (").append(cfg.vehicleProfile.displayName).append(")")
                 .append(" cal_override=").append(cfg.vehicleProfile.isOverride ? "active" : "none")
                 .append('\n');
+        VehicleProfile vp = cfg.vehicleProfile;
+        sb.append(String.format(Locale.US, "gear_map=0x%02X byte=%d shift=%d P/R/N/D=%d/%d/%d/%d learned=%s\n",
+                vp.fnGear, vp.gearByteIndex, vp.gearBitShift, vp.gearValP, vp.gearValR,
+                vp.gearValN, vp.gearValD, vp.isLearned));
         sb.append("session_dir=").append(sessionDir.getAbsolutePath()).append('\n');
         sb.append(String.format(Locale.US, "duration_ms=%d stop_reason=%s\n", durMs, stopReason));
         sb.append(String.format(Locale.US,

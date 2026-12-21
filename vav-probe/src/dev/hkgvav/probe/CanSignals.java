@@ -56,6 +56,7 @@ public final class CanSignals implements HscanFramer.RecordListener {
 
     public static final class Snapshot {
         public int rawFn = -1;
+        public int rawGearByte = -1;
         public int gear = -1;
         public int ready = -1;
         public double whlFl = Double.NaN;
@@ -174,6 +175,7 @@ public final class CanSignals implements HscanFramer.RecordListener {
         this.profile = next;
         rebuildCandidatesLocked();
         this.current.rawFn = -1;
+        this.current.rawGearByte = -1;
         this.current.gear = -1;
         this.current.ready = -1;
         this.current.whlFl = Double.NaN;
@@ -249,6 +251,7 @@ public final class CanSignals implements HscanFramer.RecordListener {
             int g = profile.decodeGear(fn, buf, off, len);
             if (g >= 0) {
                 current.gear = g;
+                current.rawGearByte = buf[off + profile.gearByteIndex] & 0xFF;
                 int r = profile.decodeReady(fn, buf, off, len);
                 if (r >= 0) {
                     current.ready = r;
@@ -402,6 +405,7 @@ public final class CanSignals implements HscanFramer.RecordListener {
 
     private void copyInto(Snapshot s) {
         s.rawFn = current.rawFn;
+        s.rawGearByte = current.rawGearByte;
         s.gear = current.gear;
         s.ready = current.ready;
         s.whlFl = current.whlFl;

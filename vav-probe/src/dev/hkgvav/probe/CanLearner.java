@@ -123,6 +123,16 @@ public final class CanLearner implements HscanFramer.RecordListener {
 
     private long learnedAtMs;
 
+    private final VehicleProfile expected;
+
+    public CanLearner() {
+        this(null);
+    }
+
+    public CanLearner(VehicleProfile expected) {
+        this.expected = expected;
+    }
+
     public synchronized void start(long nowMs) {
         resetArrays();
         this.step = STEP_GEAR_P;
@@ -212,7 +222,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
 
     public synchronized void setReverseActive(boolean rev, long tMs) {
         this.reverseActive = rev;
-        if (step == STEP_GEAR_R && rev) {
+        if (step == STEP_GEAR_R && rev && expected == null) {
             this.reverseSeenInR = true;
             if (this.rHoldStartMs < 0L) {
                 this.rHoldStartMs = tMs;
@@ -228,7 +238,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
         if (step == STEP_GEAR_P) {
             if ((nowMs - stepStartMs) >= GEAR_P_HOLD_MS && gearPFrames >= 5) {
                 enterStep(STEP_GEAR_R, nowMs);
-                if (reverseActive) {
+                if (reverseActive && expected == null) {
                     reverseSeenInR = true;
                     rHoldStartMs = nowMs;
                 }
@@ -243,7 +253,8 @@ public final class CanLearner implements HscanFramer.RecordListener {
                 }
             }
         } else if (step == STEP_GEAR_N) {
-            if (!reverseActive || !reverseSeenInR) {
+            // On CN7 the OEM rear UI stays active in N/D. Use the verified selector instead.
+            if (expected != null || !reverseActive || !reverseSeenInR) {
                 int survivors = checkGearNDReady(4, nowMs, GEAR_N_HOLD_MS);
                 if (survivors > 0) {
                     enterStep(STEP_GEAR_D, nowMs);
@@ -295,6 +306,11 @@ public final class CanLearner implements HscanFramer.RecordListener {
         } else if (step == STEP_WHL_REV) {
             if (checkWhlStopReady(true, nowMs)) {
                 if (finalizeWhl(nowMs)) {
+                    if (expected != null && (resFnWhl != expected.fnWhlSpd11
+                            || resFnSas != expected.fnSas11 || resSasSign != expected.sasSign)) {
+                        fail("기존 차량 신호와 학습 결과가 달라 저장하지 않았습니다.");
+                        return;
+                    }
                     enterStep(STEP_DONE, nowMs);
                     return;
                 }
@@ -343,7 +359,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
         this.stepStartMs = tMs;
         if (next == STEP_GEAR_R) {
             this.reverseSeenInR = false;
-            this.rHoldStartMs = reverseActive ? tMs : -1L;
+            this.rHoldStartMs = reverseActive && expected == null ? tMs : -1L;
             if (reverseActive) this.reverseSeenInR = true;
         } else if (next == STEP_SAS_LEFT) {
             for (int i = 0; i < MAX_FN; i++) {
@@ -381,6 +397,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
 
     private void observeGearP(int fn, byte[] buf, int off, int len) {
         if (len < 2) return;
+        if (expected != null && (fn != expected.fnGear || len < expected.gearMinLen)) return;
         gearPFrames++;
         int lim = Math.min(len, MAX_GEAR_BYTES);
         if (gLen[fn] < len) {
@@ -391,6 +408,11 @@ public final class CanLearner implements HscanFramer.RecordListener {
             for (int sh = 0; sh < NUM_SHIFTS; sh++) {
                 int v = (bv >> sh) & 0x0F;
                 int si = slotIdx(fn, b, sh);
+                if (expected != null && (b != expected.gearByteIndex || sh != expected.gearBitShift
+                        || v != expected.gearValP)) {
+                    gState[si] = 2;
+                    continue;
+                }
                 if (gState[si] == 0) {
                     gState[si] = 1;
                     gPVal[si] = (byte) v;
@@ -403,6 +425,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
 
     private void observeGearR(int fn, byte[] buf, int off, int len, long tMs) {
         if (len < 2) return;
+        if (expected != null && fn != expected.fnGear) return;
         int lim = Math.min(len, MAX_GEAR_BYTES);
         boolean anyChanged = false;
         for (int b = 0; b < lim; b++) {
@@ -413,7 +436,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
                 if (st != 1 && st != 3) continue;
                 int v = (bv >> sh) & 0x0F;
                 int pv = gPVal[si] & 0xFF;
-                if (v != pv) {
+                if (v != pv && (expected == null || v == expected.gearValR)) {
                     if (st == 1 || (gRVal[si] & 0xFF) != v) {
                         gState[si] = 3;
                         gRVal[si] = (byte) v;
@@ -427,6 +450,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
                 }
             }
         }
+        if (expected != null && !anyChanged) rHoldStartMs = -1L;
         if (anyChanged && rHoldStartMs < 0L) {
             rHoldStartMs = tMs;
         }
@@ -457,7 +481,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
                 int v = (bv >> sh) & 0x0F;
                 int pv = gPVal[si] & 0xFF;
                 int rv = gRVal[si] & 0xFF;
-                if (v != pv && v != rv) {
+                if (v != pv && v != rv && (expected == null || v == expected.gearValN)) {
                     if (st == 3 || (gNVal[si] & 0xFF) != v) {
                         gState[si] = 4;
                         gNVal[si] = (byte) v;
@@ -484,7 +508,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
                 int pv = gPVal[si] & 0xFF;
                 int rv = gRVal[si] & 0xFF;
                 int nv = gNVal[si] & 0xFF;
-                if (v != pv && v != rv && v != nv) {
+                if (v != pv && v != rv && v != nv && (expected == null || v == expected.gearValD)) {
                     if (st == 4 || (gDVal[si] & 0xFF) != v) {
                         gState[si] = 5;
                         gDVal[si] = (byte) v;
@@ -592,6 +616,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
     }
 
     private void observeWhlP(int fn, byte[] buf, int off, int len) {
+        if (expected != null && fn != expected.fnWhlSpd11) return;
         if (len != 8) return;
         wSeenInP[fn] = true;
         double mx = 0.0;
@@ -605,6 +630,7 @@ public final class CanLearner implements HscanFramer.RecordListener {
     }
 
     private void observeSasCenter(int fn, byte[] buf, int off, int len) {
+        if (expected != null && fn != expected.fnSas11) return;
         if (len < 5) return;
         sasCenterFrames++;
         double deg = decodeSasDeg(buf, off);

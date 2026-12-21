@@ -105,6 +105,11 @@ PROFILES: Dict[str, Dict[str, Any]] = {
     },
 }
 
+# CN7 uses the IKPE2 bus and provisional optics, but has its own calibration and 16" geometry.
+PROFILES["cn7"] = dict(PROFILES["ikpe2"], profile_id="cn7",
+                       display_name="Hyundai Avante CN7 (2020 / tcc897x)",
+                       wheelbase_m=2.720, track_m=1.585, rear_track_m=1.596)
+
 OPT_BOUNDS: Dict[str, Tuple[float, float]] = {
     "fx": (150.0, 1600.0),
     "fy": (150.0, 1600.0),
@@ -603,7 +608,15 @@ def scan_local_assets() -> Dict[str, Any]:
     return {"sessions": sessions[:25], "mp4_sessions": mp4_sessions[:25], "images": images[:25]}
 
 
-def parse_telemetry_csv(tel_text: str) -> Tuple[str, List[List[Any]]]:
+def read_session_report(sdir: str) -> str:
+    try:
+        with open(os.path.join(sdir, "probe_report.txt"), encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def parse_telemetry_csv(tel_text: str, report_text: str = "") -> Tuple[str, List[List[Any]]]:
     """Parse telemetry.csv text into (detected_profile, compact CAN record array)."""
     whl_counts = {"0x29": 0, "0x6E": 0}
     records: List[List[Any]] = []
@@ -644,6 +657,8 @@ def parse_telemetry_csv(tel_text: str) -> Tuple[str, List[List[Any]]]:
                 pass
 
     detected_profile = "ikpe2" if whl_counts["0x6E"] > whl_counts["0x29"] else "de22ev"
+    if re.search(r"^(?:ro\.build\.product=CN7(?:\.|\s|$)|vehicle_profile=cn7\b)", report_text, re.I | re.M):
+        detected_profile = "cn7"
     return detected_profile, records
 
 
@@ -693,7 +708,7 @@ def load_session_payload(session_dir: str) -> Dict[str, Any]:
 
     with open(tel_path, "r", encoding="utf-8", errors="replace") as f:
         tel_text = f.read()
-    detected_profile, records = parse_telemetry_csv(tel_text)
+    detected_profile, records = parse_telemetry_csv(tel_text, read_session_report(sdir))
     session_id = "dir_" + uuid.uuid4().hex[:12]
     with CACHE_LOCK:
         ACTIVE_SESSION_CACHE.clear()
@@ -725,12 +740,13 @@ def load_mp4_session_payload(
     label: str,
     auto_split_crop: bool = True,
     max_frames: int = 360,
+    report_text: str = "",
 ) -> Dict[str, Any]:
     """Decode MP4 frames, restore split left camera to 1280x720, and align with CAN telemetry."""
     if av is None:
         raise RuntimeError("PyAV (av) is not installed; cannot decode .mp4 sessions")
 
-    detected_profile, records = parse_telemetry_csv(tel_text)
+    detected_profile, records = parse_telemetry_csv(tel_text, report_text)
     if not records:
         raise ValueError("No valid CAN telemetry records parsed from telemetry.csv")
 
@@ -2324,6 +2340,7 @@ input[type="number"] { font-family: var(--mono); font-variant-numeric: tabular-n
     <select id="presetSelect" title="차량 기본 프로파일">
       <option value="de22ev">Kia Niro EV (DE22EV)</option>
       <option value="ikpe2">Genesis G70 (IKPE2)</option>
+        <option value="cn7">Hyundai Avante CN7 (2020)</option>
     </select>
 
     <select id="scanSelect" style="max-width: 200px;" title="로컬/USB 세션, MP4+CAN 페어 또는 샘플 선택">
@@ -6380,17 +6397,16 @@ class StudioHandler(http.server.BaseHTTPRequestHandler):
                 with open(tel_path, "r", encoding="utf-8", errors="replace") as tf:
                     tel_text = tf.read()
                 rec_off = req.get("rec_offset_ms")
+                rep_text = read_session_report(sdir)
                 if rec_off is None:
-                    rep_path = os.path.join(sdir, "probe_report.txt")
-                    if os.path.isfile(rep_path):
-                        with open(rep_path, "r", encoding="utf-8", errors="replace") as rf:
-                            rec_off = parse_report_rec_offset_ms(rf.read(), os.path.basename(mp4_path))
+                    rec_off = parse_report_rec_offset_ms(rep_text, os.path.basename(mp4_path))
                 if rec_off is None:
                     rec_off = 350
                 auto_split = req.get("auto_split_crop", True)
                 payload = load_mp4_session_payload(
                     mp4_path, tel_text, int(rec_off),
                     label=f"{os.path.basename(mp4_path)} + {os.path.basename(sdir)}",
+                    report_text=rep_text,
                     auto_split_crop=bool(auto_split),
                 )
                 self._send_json(200, payload)
@@ -6414,6 +6430,7 @@ class StudioHandler(http.server.BaseHTTPRequestHandler):
                 payload = load_mp4_session_payload(
                     mp4_bytes, tel_text, int(rec_off),
                     label=mp4_name,
+                    report_text=rep_text,
                     auto_split_crop=bool(auto_split),
                 )
                 self._send_json(200, payload)
